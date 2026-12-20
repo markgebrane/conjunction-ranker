@@ -164,10 +164,11 @@ def main():
     ap.add_argument("--step", type=float, default=30.0, help="grid step in seconds")
     ap.add_argument("--miss-km", type=float, default=5.0, help="keep encounters closer than this")
     ap.add_argument("--from-now", action="store_true", help="start the window at the current UTC time instead of the newest element epoch, so every reported encounter is still in the future")
+    ap.add_argument("--start", default=None, help="window start, UTC, e.g. 2026-12-20T01:00:00 (never earlier than the newest element epoch)")
     ap.add_argument("--out", default=None, help="CSV path (default results/screen_<folder name>.csv)")
     args = ap.parse_args()
 
-    start = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) if args.from_now else None
+    start = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) if args.from_now else (dt.datetime.fromisoformat(args.start) if args.start else None)
     df, epoch = screen(args.folder, args.days, args.step, args.miss_km, start=start)
     out = pathlib.Path(args.out or f"results/screen_{pathlib.Path(args.folder).name}.csv")
     out.parent.mkdir(parents=True, exist_ok=True)
