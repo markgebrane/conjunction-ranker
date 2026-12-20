@@ -44,6 +44,7 @@ def main():
     ap.add_argument("--out", default="data/ephem")
     ap.add_argument("--stride", type=int, default=10, help="keep every n-th time step (60 s steps: 10 = 10 min)")
     ap.add_argument("--pause", type=float, default=1.0, help="seconds between files")
+    ap.add_argument("--limit", type=int, default=0, help="fetch only the first N satellites (sorted by NORAD id); 0 = all")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -56,6 +57,10 @@ def main():
     wanted = [(n, f) for n, f in parse_manifest(r.text) if n in ids]
     missing = sorted(ids - {n for n, _ in wanted})
     print(f"{len(wanted)} of {len(ids)} satellites are in the manifest" + (f"; not listed: {missing}" if missing else ""))
+    wanted.sort()
+    if args.limit:
+        wanted = wanted[:args.limit]
+        print(f"--limit {args.limit}: fetching the first {len(wanted)} by NORAD id")
     if args.dry_run:
         return
     out = pathlib.Path(args.out) / dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S")
