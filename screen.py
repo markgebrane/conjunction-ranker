@@ -23,6 +23,7 @@ from scipy.spatial import cKDTree
 from sgp4 import omm
 from sgp4.api import Satrec, SatrecArray, jday
 
+PREFILTER_MARGIN_KM = 12.0  # linear-motion estimate is off by up to ~8 km at a 30 s step (relative accel ~0.018 km/s^2)
 ASSET_GROUPS = {"starlink"}  # everything else in the snapshot is treated as debris
 
 
@@ -97,7 +98,7 @@ def screen(folder, days, step_s, miss_km, chunk=120, start=None):
     jd0, fr0 = jday(epoch.year, epoch.month, epoch.day, epoch.hour, epoch.minute, epoch.second + epoch.microsecond * 1e-6)
     n_steps = int(days * 86400 / step_s)
     # pairs this close at one grid step can still reach `miss_km` within the next: relative speed tops out near 15 km/s
-    radius = 15.0 * step_s * 0.5 + miss_km + 5.0
+    radius = 15.0 * step_s * 0.5 + miss_km + PREFILTER_MARGIN_KM + 5.0
 
     A = [x[2] for x in assets]
     D = [x[2] for x in debris]
@@ -120,7 +121,8 @@ def screen(folder, days, step_s, miss_km, chunk=120, start=None):
             ok = np.isfinite(dr).all(axis=1) & np.isfinite(dv).all(axis=1)
             i, j, dr, dv = i[ok], j[ok], dr[ok], dv[ok]
             tau, miss = closest_approach(dr, dv)
-            keep = (np.abs(tau) <= step_s) & (miss < miss_km)
+            # the straight-line miss is only a prefilter: over a step, orbital curvature moves it by km
+            keep = (np.abs(tau) <= step_s) & (miss < miss_km + PREFILTER_MARGIN_KM)
             for a, d, t, m in zip(i[keep], j[keep], tau[keep], miss[keep]):
                 events.append((a, d, k * step_s + t, m))
         print(f"  {min(k0 + chunk, n_steps)}/{n_steps} steps, {len(events)} raw hits", flush=True)
