@@ -113,7 +113,7 @@ def confidence(age_a, age_d, asset_max=ASSET_MAX_AGE_D, debris_max=DEBRIS_MAX_AG
 
 
 def assess(events, folder, models=PLACEHOLDER, max_age_fitted=None, radius=HARD_BODY_KM, asset_value=ASSET_VALUE_USD,
-           asset_max_age=ASSET_MAX_AGE_D, debris_max_age=DEBRIS_MAX_AGE_D):
+           asset_max_age=ASSET_MAX_AGE_D, debris_max_age=DEBRIS_MAX_AGE_D, ephem=None, ephem_sigma_scale=1.0):
     recs = screen.load(folder)
     by_id = {x[1]["NORAD_CAT_ID"]: x[2] for x in recs}
     rows, dr, dv, ages = [], [], [], []
@@ -121,21 +121,30 @@ def assess(events, folder, models=PLACEHOLDER, max_age_fitted=None, radius=HARD_
         sa, sd = by_id[e.asset_norad], by_id[e.debris_norad]
         t = dt.datetime.strptime(e.tca_utc, "%Y-%m-%d %H:%M:%S")
         jd, fr = jday(t.year, t.month, t.day, t.hour, t.minute, t.second)
-        out = screen.refine(sa, sd, jd, fr)            # the CSV time is rounded to a second: re-solve it
+        norad = int(e.asset_norad)
+        fn = (lambda jd_, fr_, n=norad: screen._ephem_rv(ephem, n, jd_, fr_)) if (ephem is not None and norad in ephem) else None
+        out = screen.refine(sa, sd, jd, fr, asset_state=fn)            # the CSV time is rounded to a second: re-solve it
         if out is None:
             continue
         fr_tca = out[0]
         a, d = state(sa, jd, fr_tca), state(sd, jd, fr_tca)
+        eph = ephem.state_at(norad, jd, fr_tca) if fn else None       # None: no ephemeris here, the element set is used
+        if eph is not None:
+            a = (eph["r"], eph["v"])
         if a is None or d is None:
             continue
         tca = dt.datetime(2000, 1, 1) + dt.timedelta(days=(jd - 2451544.5) + fr_tca)
-        rows.append((e, tca, a, d, (jd + fr_tca) - (sa.jdsatepoch + sa.jdsatepochF), (jd + fr_tca) - (sd.jdsatepoch + sd.jdsatepochF)))
+        rows.append((e, tca, a, d, (jd + fr_tca) - (sa.jdsatepoch + sa.jdsatepochF), (jd + fr_tca) - (sd.jdsatepoch + sd.jdsatepochF), eph))
     ra = np.array([x[2][0] for x in rows]); va = np.array([x[2][1] for x in rows])
     rd = np.array([x[3][0] for x in rows]); vd = np.array([x[3][1] for x in rows])
     age_a = np.array([x[4] for x in rows]); age_d = np.array([x[5] for x in rows])
+    is_eph = np.array([x[6] is not None for x in rows], bool)
 
     u1, u2, dmiss = encounter_plane(rd - ra, vd - va)
-    cov = covariance_teme(ra, va, sigma_rtn(age_a, models['asset'])) + covariance_teme(rd, vd, sigma_rtn(age_d, models['debris']))
+    sig_a = sigma_rtn(age_a, models['asset'])
+    if is_eph.any():                                   # the published ephemeris sigma replaces the age curve; never shrunk by default
+        sig_a[is_eph] = np.array([x[6]["sig"] for x in rows if x[6] is not None]) * ephem_sigma_scale
+    cov = covariance_teme(ra, va, sig_a) + covariance_teme(rd, vd, sigma_rtn(age_d, models['debris']))
     P = np.stack([u1, u2], axis=1)                     # (n, 2, 3)
     cov2 = P @ cov @ np.swapaxes(P, 1, 2)
     pc = collision_probability(dmiss, cov2, radius)
@@ -149,8 +158,12 @@ def assess(events, folder, models=PLACEHOLDER, max_age_fitted=None, radius=HARD_
         "sigma_plane_major_km": np.sqrt(np.linalg.eigvalsh(cov2)[:, 1]).round(3),
         "pc": pc, "expected_loss_usd": pc * asset_value,
     })
-    out["extrapolated"] = (np.maximum(age_a, age_d) > max_age_fitted) if max_age_fitted else False
-    out["confidence"], out["low_confidence_reason"] = confidence(age_a, age_d, asset_max_age, debris_max_age)
+    age_a_gate = np.where(is_eph, 0.0, age_a)           # an ephemeris asset is not limited by its old element set
+    if ephem is not None:
+        out["asset_source"] = np.where(is_eph, "ephemeris", "tle")
+        out["asset_ephem_horizon_h"] = [round(float(x[6]["horizon"]), 2) if x[6] is not None else np.nan for x in rows]
+    out["extrapolated"] = (np.maximum(age_a_gate, age_d) > max_age_fitted) if max_age_fitted else False
+    out["confidence"], out["low_confidence_reason"] = confidence(age_a_gate, age_d, asset_max_age, debris_max_age)
     ok = (out["confidence"] == "ok") & ~out["extrapolated"]
     out["maneuver_flag"] = (out["pc"] >= MANEUVER_PC) & ok
     out["needs_review"] = (out["pc"] >= MANEUVER_PC) & ~ok      # a high Pc from old elements: refresh the data, do not act on it
@@ -167,13 +180,21 @@ def main():
     ap.add_argument("--model", default=None, help="fitted error model JSON from fit_error.py (default: placeholder)")
     ap.add_argument("--asset-max-age", type=float, default=ASSET_MAX_AGE_D, help="days; older asset element sets are marked low confidence")
     ap.add_argument("--debris-max-age", type=float, default=DEBRIS_MAX_AGE_D, help="days; older debris element sets are marked low confidence")
+    ap.add_argument("--ephem", default=None, help="folder of fetch_ephem.py runs: use SpaceX ephemeris state and covariance for Starlink assets where they cover")
+    ap.add_argument("--ephem-max-horizon-h", type=float, default=24.0, help="use an ephemeris only this many hours after its release started")
+    ap.add_argument("--ephem-sigma-scale", type=float, default=1.0, help="multiplier on the published ephemeris sigma (1 = as published; do not go below 1 without independent truth)")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
+    ephem = None
+    if args.ephem:
+        import ephem_assets
+        ephem = ephem_assets.EphemSource(args.ephem, args.ephem_max_horizon_h)
     events = pd.read_csv(args.screening_csv)
     models, max_age = (load_model(args.model) if args.model else (PLACEHOLDER, None))
     out = assess(events, args.folder, models, max_age, radius=args.radius_m / 1000, asset_value=args.asset_value,
-                 asset_max_age=args.asset_max_age, debris_max_age=args.debris_max_age)
+                 asset_max_age=args.asset_max_age, debris_max_age=args.debris_max_age, ephem=ephem,
+                 ephem_sigma_scale=args.ephem_sigma_scale)
     path = pathlib.Path(args.out or str(args.screening_csv).replace("screen_", "risk_"))
     out.to_csv(path, index=False)
     if args.model:
@@ -183,6 +204,8 @@ def main():
     n_ok = int((out["confidence"] == "ok").sum())
     print(f"{len(out)} encounters -> {path}; {n_ok} high confidence (asset age <= {args.asset_max_age} d, debris age <= {args.debris_max_age} d), {len(out) - n_ok} low confidence")
     print(f"  extrapolated (element set older than the fitted range): {int(out.extrapolated.sum())}")
+    if ephem is not None:
+        print(f"  asset state from SpaceX ephemeris: {int((out.asset_source == 'ephemeris').sum())} of {len(out)} encounters (within {args.ephem_max_horizon_h:g} h of a release start)")
     for thr in (1e-4, 1e-5, 1e-6):
         print(f"  Pc >= {thr:g}: {(out.pc >= thr).sum()} ({(out[~out.extrapolated].pc >= thr).sum()} excluding extrapolated)")
     print(f"  summed expected loss: ${out.expected_loss_usd.sum():,.2f} (asset value ${args.asset_value:,.0f}, placeholder)")
