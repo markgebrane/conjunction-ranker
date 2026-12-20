@@ -1,0 +1,149 @@
+"""Turn screening encounters into collision probabilities and an expected-loss ranking.
+
+For each encounter from screen.py: re-solve the geometry at the closest approach with SGP4, give each
+object a position uncertainty that grows with the age of its element set, combine the two in the
+encounter plane (perpendicular to the relative velocity), and integrate the resulting 2D Gaussian
+over the combined hard-body disk. That integral is the collision probability.
+
+    python risk.py results/screen_2026-12-20.csv data/raw/2026-12-20
+
+THE UNCERTAINTY MODEL BELOW IS A PLACEHOLDER. It is a rough rule of thumb for public element sets,
+not something fitted to data. Replace MODEL with the fitted error-growth curves once available.
+Probabilities from a placeholder model are for checking the machinery, not for drawing conclusions.
+"""
+import argparse
+import datetime as dt
+import pathlib
+
+import numpy as np
+import pandas as pd
+from sgp4.api import jday
+
+import screen
+
+# 1-sigma position error in km along Radial, Transverse (along-track), Normal: sigma = a + b * age_days.
+# PLACEHOLDER values: along-track error dominates and grows fastest, as it does for real element sets.
+MODEL = {"R": (0.2, 0.1), "T": (1.0, 2.0), "N": (0.3, 0.2)}
+HARD_BODY_KM = 0.010          # combined radius of the two objects: an assumption, 10 m
+ASSET_VALUE_USD = 500_000     # PLACEHOLDER replacement cost per asset: an assumption, set it with --asset-value
+MANEUVER_PC = 1e-4            # flag threshold; commonly used by operators, verify before citing
+
+
+def sigma_rtn(age_days, model=MODEL):
+    """(n, 3) array of 1-sigma errors (km) in R, T, N for element sets of the given ages (days)."""
+    age = np.maximum(np.asarray(age_days, float), 0.0)
+    return np.stack([model[k][0] + model[k][1] * age for k in "RTN"], axis=-1)
+
+
+def covariance_teme(r, v, sigma):
+    """3x3 position covariance in the TEME frame from RTN sigmas. r, v: (n, 3); sigma: (n, 3)."""
+    rh = r / np.linalg.norm(r, axis=1, keepdims=True)
+    n = np.cross(r, v)
+    nh = n / np.linalg.norm(n, axis=1, keepdims=True)
+    th = np.cross(nh, rh)
+    basis = np.stack([rh, th, nh], axis=-1)                    # columns R, T, N
+    return np.einsum("nij,nj,nkj->nik", basis, sigma**2, basis)
+
+
+def encounter_plane(dr, dv):
+    """Orthonormal in-plane axes (u1 along the miss vector, u2) and the miss distance, per row."""
+    w = dv / np.linalg.norm(dv, axis=1, keepdims=True)
+    miss = dr - np.einsum("ij,ij->i", dr, w)[:, None] * w
+    d = np.linalg.norm(miss, axis=1)
+    # if the miss is exactly zero any in-plane direction will do
+    fallback = np.cross(w, np.array([1.0, 0.0, 0.0]))
+    fallback /= np.linalg.norm(fallback, axis=1, keepdims=True)
+    u1 = np.where(d[:, None] > 1e-9, miss / np.maximum(d, 1e-9)[:, None], fallback)
+    u2 = np.cross(w, u1)
+    return u1, u2, d
+
+
+def collision_probability(d, cov2, radius, n_r=24, n_t=72):
+    """P(|X| < radius) for X ~ N((d, 0), cov2) in the encounter plane; vectorised over events.
+
+    d: (n,) miss distances; cov2: (n, 2, 2) combined covariance in the plane (u1, u2 axes).
+    Gauss-Legendre in radius, uniform in angle. Valid while radius is not much larger than the
+    smallest sigma, which holds here (sigma is hundreds of metres, the radius is metres).
+    """
+    xg, wg = np.polynomial.legendre.leggauss(n_r)
+    rr, wr = 0.5 * radius * (xg + 1), 0.5 * radius * wg
+    th = (np.arange(n_t) + 0.5) * 2 * np.pi / n_t
+    X, Y = rr[:, None] * np.cos(th)[None, :], rr[:, None] * np.sin(th)[None, :]
+    inv = np.linalg.inv(cov2)
+    det = np.linalg.det(cov2)
+    dx = X[None] - np.asarray(d)[:, None, None]
+    dy = np.broadcast_to(Y[None], dx.shape)
+    q = inv[:, 0, 0, None, None] * dx**2 + 2 * inv[:, 0, 1, None, None] * dx * dy + inv[:, 1, 1, None, None] * dy**2
+    dens = np.exp(-0.5 * q) / (2 * np.pi * np.sqrt(det))[:, None, None]
+    return (dens * rr[None, :, None] * wr[None, :, None] * (2 * np.pi / n_t)).sum(axis=(1, 2))
+
+
+def state(sat, jd, fr):
+    err, r, v = sat.sgp4(jd, fr)
+    return None if err else (np.array(r), np.array(v))
+
+
+def assess(events, folder, model=MODEL, radius=HARD_BODY_KM, asset_value=ASSET_VALUE_USD):
+    recs = screen.load(folder)
+    by_id = {x[1]["NORAD_CAT_ID"]: x[2] for x in recs}
+    rows, dr, dv, ages = [], [], [], []
+    for e in events.itertuples():
+        sa, sd = by_id[e.asset_norad], by_id[e.debris_norad]
+        t = dt.datetime.strptime(e.tca_utc, "%Y-%m-%d %H:%M:%S")
+        jd, fr = jday(t.year, t.month, t.day, t.hour, t.minute, t.second)
+        out = screen.refine(sa, sd, jd, fr)            # the CSV time is rounded to a second: re-solve it
+        if out is None:
+            continue
+        fr_tca = out[0]
+        a, d = state(sa, jd, fr_tca), state(sd, jd, fr_tca)
+        if a is None or d is None:
+            continue
+        tca = dt.datetime(2000, 1, 1) + dt.timedelta(days=(jd - 2451544.5) + fr_tca)
+        rows.append((e, tca, a, d, (jd + fr_tca) - (sa.jdsatepoch + sa.jdsatepochF), (jd + fr_tca) - (sd.jdsatepoch + sd.jdsatepochF)))
+    ra = np.array([x[2][0] for x in rows]); va = np.array([x[2][1] for x in rows])
+    rd = np.array([x[3][0] for x in rows]); vd = np.array([x[3][1] for x in rows])
+    age_a = np.array([x[4] for x in rows]); age_d = np.array([x[5] for x in rows])
+
+    u1, u2, dmiss = encounter_plane(rd - ra, vd - va)
+    cov = covariance_teme(ra, va, sigma_rtn(age_a, model)) + covariance_teme(rd, vd, sigma_rtn(age_d, model))
+    P = np.stack([u1, u2], axis=1)                     # (n, 2, 3)
+    cov2 = P @ cov @ np.swapaxes(P, 1, 2)
+    pc = collision_probability(dmiss, cov2, radius)
+
+    out = pd.DataFrame({
+        "asset": [x[0].asset for x in rows], "asset_norad": [x[0].asset_norad for x in rows],
+        "debris": [x[0].debris for x in rows], "debris_norad": [x[0].debris_norad for x in rows],
+        "debris_group": [x[0].debris_group for x in rows], "tca_utc": [x[1].strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] for x in rows],
+        "miss_km": dmiss.round(4), "rel_speed_kms": np.linalg.norm(vd - va, axis=1).round(2),
+        "asset_elem_age_d": age_a.round(2), "debris_elem_age_d": age_d.round(2),
+        "sigma_plane_major_km": np.sqrt(np.linalg.eigvalsh(cov2)[:, 1]).round(3),
+        "pc": pc, "expected_loss_usd": pc * asset_value,
+    })
+    out["maneuver_flag"] = out["pc"] >= MANEUVER_PC
+    return out.sort_values("pc", ascending=False).reset_index(drop=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("screening_csv")
+    ap.add_argument("folder", help="the snapshot folder the screening was run on")
+    ap.add_argument("--asset-value", type=float, default=ASSET_VALUE_USD, help="USD per asset (placeholder default)")
+    ap.add_argument("--radius-m", type=float, default=HARD_BODY_KM * 1000, help="combined hard-body radius in metres")
+    ap.add_argument("--out", default=None)
+    args = ap.parse_args()
+
+    events = pd.read_csv(args.screening_csv)
+    out = assess(events, args.folder, radius=args.radius_m / 1000, asset_value=args.asset_value)
+    path = pathlib.Path(args.out or str(args.screening_csv).replace("screen_", "risk_"))
+    out.to_csv(path, index=False)
+    print("WARNING: uncertainty model is a PLACEHOLDER (not fitted). Probabilities check the machinery only.")
+    print(f"{len(out)} encounters -> {path}")
+    for thr in (1e-4, 1e-5, 1e-6):
+        print(f"  Pc >= {thr:g}: {(out.pc >= thr).sum()}")
+    print(f"  summed expected loss: ${out.expected_loss_usd.sum():,.2f} (asset value ${args.asset_value:,.0f}, placeholder)")
+    show = out[["asset", "debris", "tca_utc", "miss_km", "asset_elem_age_d", "debris_elem_age_d", "sigma_plane_major_km", "pc", "expected_loss_usd"]].head(10)
+    print(show.to_string(index=False, float_format=lambda v: f"{v:.3g}"))
+
+
+if __name__ == "__main__":
+    main()
