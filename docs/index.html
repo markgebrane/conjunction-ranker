@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live satellite tracker</title>
+<meta name="description" content="A 3D globe of real satellites and debris, moving live from public orbital element sets refreshed every few hours, with a close-approach finder and a collision-probability illustration.">
+<link rel="icon" href="data:,">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=IBM+Plex+Sans:wght@400;500&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0a0f1e;--panel:#111a30;--line:#22305a;--ink:#e9eefb;--mute:#8e9bbd;--amber:#ffb454;--cyan:#59d2e8;--red:#ff6f6f;--ok:#6fd49a;--disp:"Bricolage Grotesque",system-ui,sans-serif;--body:"IBM Plex Sans",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,monospace;color-scheme:dark}
+/* layout idea: the globe takes the left and most of the width, controls and results sit in a column on the right; one column on a phone */
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.5 var(--body)}
+h1,h2{font-family:var(--disp);text-wrap:balance;margin:0}
+a{color:var(--cyan)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.wrap{max-width:1240px;margin:0 auto;padding:20px 16px 48px}
+header.top{display:flex;flex-wrap:wrap;gap:8px 24px;align-items:baseline;justify-content:space-between;margin-bottom:12px}
+header.top h1{font-size:clamp(24px,4vw,38px);letter-spacing:-.01em}
+.badge{font:500 13px var(--mono);color:var(--mute)}
+.badge b{color:var(--ok);font-weight:500}.badge.bad b{color:var(--red)}
+.banner{border:1px solid var(--red);color:var(--red);border-radius:8px;padding:8px 12px;margin:0 0 12px;font-size:14px}
+.note{color:var(--mute);font-size:14px;max-width:80ch;margin:0 0 14px}
+.note b{color:var(--amber);font-weight:500}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,340px);gap:16px;align-items:start}
+@media (max-width:920px){.grid{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+.card h2{font-size:16px;margin-bottom:10px}
+.stack{display:flex;flex-direction:column;gap:14px;min-width:0}
+#globe{display:block;width:100%;height:600px;border-radius:8px;background:#070c19;touch-action:none;cursor:grab}
+#globe:active{cursor:grabbing}
+@media (max-width:600px){#globe{height:420px}}
+.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+button{font:500 13px var(--body);color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:999px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--amber)}button.on{border-color:var(--amber);color:var(--amber)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px;color:var(--mute);margin-top:8px}
+.legend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+.clock{font:500 15px var(--mono);margin:8px 0}
+dl.info{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:14px}
+dl.info dt{color:var(--mute)}dl.info dd{margin:0;font:500 13px var(--mono);text-align:right;word-break:break-word}
+ol.hits{margin:8px 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+ol.hits button{width:100%;text-align:left;border-radius:8px;padding:8px 10px;font-size:13px;line-height:1.35}
+ol.hits small{display:block;color:var(--mute);font:400 12px var(--mono)}
+.cap{color:var(--mute);font-size:13px;margin:8px 0 0}
+.ctl label{display:flex;justify-content:space-between;font-size:13px;margin:10px 0 2px}
+.ctl output{font:500 13px var(--mono);color:var(--amber)}
+input[type=range]{width:100%;accent-color:var(--amber);margin:0}
+.big{font:700 28px/1.1 var(--disp);color:var(--amber)}
+</style>
+<div class="wrap">
+  <header class="top">
+    <h1>Live satellite tracker</h1>
+    <div class="badge" id="age">loading data...</div>
+  </header>
+  <div class="banner" id="banner" hidden></div>
+  <p class="note"><b>Positions come from public orbital element sets, refreshed every few hours.</b> They are typically accurate to a few kilometres when fresh and drift after that. This is a visual and educational tool, not for operations. About 300 objects are shown: a sample of Starlink, stations and four well-known debris clouds.</p>
+
+  <div class="grid">
+    <section class="card" aria-label="Globe">
+      <canvas id="globe" aria-label="3D globe with satellites. Drag to rotate, scroll to zoom, click an object to select it."></canvas>
+      <div class="legend">
+        <span><i style="background:#59d2e8"></i>Starlink</span>
+        <span><i style="background:#6fd49a"></i>Stations</span>
+        <span><i style="background:#ff6f6f"></i>Debris</span>
+        <span><i style="background:#ffb454"></i>Selected</span>
+        <span>Drag to rotate, scroll to zoom, click to select.</span>
+      </div>
+    </section>
+
+    <div class="stack">
+      <section class="card" aria-label="Time">
+        <h2>Time</h2>
+        <div class="clock" id="clock">...</div>
+        <div class="row" id="speeds">
+          <button type="button" data-s="1" class="on">Real time</button>
+          <button type="button" data-s="60">x60</button>
+          <button type="button" data-s="600">x600</button>
+          <button type="button" data-s="0">Pause</button>
+          <button type="button" id="now">Jump to now</button>
+        </div>
+        <div class="row" style="margin-top:8px" id="show">
+          <button type="button" data-c="starlink" class="on">Starlink</button>
+          <button type="button" data-c="station" class="on">Stations</button>
+          <button type="button" data-c="debris" class="on">Debris</button>
+        </div>
+      </section>
+
+      <section class="card" aria-label="Selected object">
+        <h2>Selected object</h2>
+        <dl class="info" id="sel"><dt>Nothing selected</dt><dd>click a dot</dd></dl>
+      </section>
+
+      <section class="card" aria-label="Close approaches">
+        <h2>Closest passes, next 12 hours</h2>
+        <div class="row"><button type="button" id="find">Find close approaches</button></div>
+        <ol class="hits" id="hits"></ol>
+        <p class="cap" id="hits-cap">Searches only the objects shown here. Public element sets have errors of kilometres, so a pass at 10 or 50 km is far less meaningful than the number looks.</p>
+        <div id="pcbox" hidden>
+          <div class="ctl"><label for="sg">Assumed position uncertainty, each object <output id="sg-o"></output></label><input id="sg" type="range" min="0.3" max="20" step="0.1" value="2"></div>
+          <div class="ctl"><label for="hr">Combined hard-body radius <output id="hr-o"></output></label><input id="hr" type="range" min="1" max="30" step="0.5" value="10"></div>
+          <div class="big" id="pc">...</div>
+          <p class="cap" id="pc-cap"></p>
+        </div>
+      </section>
+    </div>
+  </div>
+  <p class="note" style="margin-top:14px">Data: <a href="https://celestrak.org/">CelesTrak</a> public GP element sets, propagated in your browser with <a href="https://github.com/shashwatak/satellite-js">satellite.js</a> (SGP4). Coastlines: Natural Earth, public domain. Part of the <a href="https://github.com/markgebrane/conjunction-ranker">conjunction-ranker</a> project; the probability illustration is not validated.</p>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/satellite.js@6.0.1/dist/satellite.min.js"></script>
+<script src="pc.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
