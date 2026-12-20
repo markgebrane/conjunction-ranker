@@ -84,8 +84,8 @@ def residuals(eph, truth_h=8.5):
             sB = np.sqrt(np.maximum(B["cov_diag"][k][:, :3], 0.0))
             hA = (A["t_ms"][sel] - A["start_ms"]) / 3.6e6
             for n in range(len(sel)):
-                recs.append((norad, hA[n], hB[n], *d[n], *sA[n], *sB[n]))
-    return pd.DataFrame(recs, columns=["norad", "horizon_A_h", "horizon_B_h", "dR", "dT", "dN", "sA_R", "sA_T", "sA_N", "sB_R", "sB_T", "sB_N"])
+                recs.append((norad, hA[n], hB[n], *d[n], *sA[n], *sB[n], A["start_ms"], B["start_ms"]))
+    return pd.DataFrame(recs, columns=["norad", "horizon_A_h", "horizon_B_h", "dR", "dT", "dN", "sA_R", "sA_T", "sA_N", "sB_R", "sB_T", "sB_N", "A_start_ms", "B_start_ms"])
 
 
 def summarize(res, bins=(0, 12, 24, 36, 48, 72)):
