@@ -84,7 +84,7 @@ def refine(sa, sd, jd, fr_tca, iters=3):
     return fr_tca, float(np.linalg.norm(dr)), float(np.linalg.norm(dv))
 
 
-def screen(folder, days, step_s, miss_km, chunk=120):
+def screen(folder, days, step_s, miss_km, chunk=120, start=None):
     recs = load(folder)
     assets = [x for x in recs if x[0] in ASSET_GROUPS]
     debris = [x for x in recs if x[0] not in ASSET_GROUPS]
@@ -92,6 +92,8 @@ def screen(folder, days, step_s, miss_km, chunk=120):
 
     # start at the newest element epoch, so no object is propagated backwards
     epoch = max(dt.datetime.fromisoformat(x[1]["EPOCH"]) for x in recs)
+    if start is not None:                      # never earlier than the newest epoch; later is allowed (e.g. now)
+        epoch = max(epoch, start)
     jd0, fr0 = jday(epoch.year, epoch.month, epoch.day, epoch.hour, epoch.minute, epoch.second + epoch.microsecond * 1e-6)
     n_steps = int(days * 86400 / step_s)
     # pairs this close at one grid step can still reach `miss_km` within the next: relative speed tops out near 15 km/s
@@ -159,10 +161,12 @@ def main():
     ap.add_argument("--days", type=float, default=2.0, help="window length after the newest element epoch")
     ap.add_argument("--step", type=float, default=30.0, help="grid step in seconds")
     ap.add_argument("--miss-km", type=float, default=5.0, help="keep encounters closer than this")
+    ap.add_argument("--from-now", action="store_true", help="start the window at the current UTC time instead of the newest element epoch, so every reported encounter is still in the future")
     ap.add_argument("--out", default=None, help="CSV path (default results/screen_<folder name>.csv)")
     args = ap.parse_args()
 
-    df, epoch = screen(args.folder, args.days, args.step, args.miss_km)
+    start = dt.datetime.now(dt.timezone.utc).replace(tzinfo=None) if args.from_now else None
+    df, epoch = screen(args.folder, args.days, args.step, args.miss_km, start=start)
     out = pathlib.Path(args.out or f"results/screen_{pathlib.Path(args.folder).name}.csv")
     out.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(out, index=False)
