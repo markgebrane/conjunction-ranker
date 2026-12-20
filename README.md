@@ -4,11 +4,11 @@ Ranks satellite close approaches by expected loss, not just by miss distance, an
 
 ## Status
 
-- Daily snapshots of orbital data: running since 2026-12-20 (GitHub Action).
-- Screening (asset vs debris close approaches): working, see below.
-- Collision probability and expected-loss ranking (`risk.py`): working, tested against an analytic result and Monte Carlo. It currently runs on a PLACEHOLDER uncertainty model.
-- Uncertainty model (error growth vs element age): code written and tested on planted errors (`fetch_history.py`, `fit_error.py`, `test_fit.py`); fitting on real Space-Track history in progress.
-- Validation against published conjunction reports: not started.
+-Daily snapshots of orbital data: running since 2026-12-20 (GitHub Action).
+-Screening (asset vs debris close approaches): working. Checked against SOCRATES: all 64 events in the matched set were found (lower bound on recall about 94%). This checks geometry against another SGP4 screener, not physical accuracy.
+-Uncertainty model (error growth vs element age): fitted on Space-Track history and tested out of sample (backtest.py, crossval.py).
+-Collision probability and expected-loss ranking (risk.py): working and tested against an analytic result and Monte Carlo. NOT validated against any independent probability. Asset value and hard-body radius are placeholders.
+-Optional Starlink ephemeris input (--ephem, off by default): reads SpaceX's published trajectories for the first hours of the window. Its limits are measured in VALIDATION.md.
 
 ## Run the screening
 
@@ -45,7 +45,7 @@ python test_fit.py
 Each older element set is propagated to the epoch of a newer one and compared there, giving position error against element-set age, per object class, as sigma = a + b * age in radial, along-track and normal directions. The test plants a known mean-motion error in synthetic histories and checks the fit recovers it. The downloaded history is not committed (Space-Track terms); only the fitted parameters are.
 
 ## Limitations (read first)
-
+- Public element sets for Starlink drift ahead of SpaceX's own trajectories by about 4 km per day along-track, so after about a day the position is off by more than the 5 km screening threshold. Measured on 100 satellites in one snapshot (VALIDATION.md).
 - The fitted error is a spread against a newer element set, which has its own error, so it is an upper bound on single-set error.
 - The Starlink (asset) curve is not pure element-set ageing: 65% of its pairs differ by more than 20 km, because the satellites maneuver and fly in dense drag. It describes what an outside observer using public element sets can know, not what the operator knows about its own spacecraft.
 - The curves are fitted on ages up to about 6 days; beyond that the quadratic term is an extrapolation and results are flagged.
