@@ -7,7 +7,7 @@ Ranks satellite close approaches by expected loss, not just by miss distance, an
 - Daily snapshots of orbital data: running since 2026-12-20 (GitHub Action).
 - Screening (asset vs debris close approaches): working, see below.
 - Collision probability and expected-loss ranking (`risk.py`): working, tested against an analytic result and Monte Carlo. It currently runs on a PLACEHOLDER uncertainty model.
-- Uncertainty model (error growth vs element age): not fitted yet, needs historical element sets.
+- Uncertainty model (error growth vs element age): code written and tested on planted errors (`fetch_history.py`, `fit_error.py`, `test_fit.py`); fitting on real Space-Track history in progress.
 - Validation against published conjunction reports: not started.
 
 ## Run the screening
@@ -24,7 +24,7 @@ Checked against brute force at 0.05 s resolution: miss distances agree to within
 ## Run the risk step
 
 ```
-python risk.py results/screen_2026-12-20.csv data/raw/2026-12-20
+python risk.py results/screen_2026-12-20.csv data/raw/2026-12-20 --model model/error_model.json
 python test_risk.py
 ```
 
@@ -32,10 +32,24 @@ For each encounter it re-solves the closest approach, gives each object a positi
 
 Tests: the integral matches the non-central chi-square result for equal errors, and a 4M-sample Monte Carlo for a correlated, elongated case.
 
-First finding: ranking by probability is not ranking by miss distance. On the 2026-12-20 snapshot the closest approach (54 m) ranks 20th by probability, because the objects involved have different element ages and so different uncertainty. This holds structurally, but the exact order depends on the uncertainty model, which is still a placeholder.
+First finding (not yet validated): ranking by probability is not ranking by miss distance. On the 2026-12-20 snapshot, with error curves fitted to 30 days of Space-Track history, only 2 of the 10 closest approaches are in the top 10 by collision probability, and the rank correlation between probability and miss distance is -0.44. The 54 m approach ranks 6th. Of 771 encounters under 5 km, 23 reach a probability of 1e-5 and none reach 1e-4. Encounters that rely on an element set older than the fitted range (about 6 days) are flagged `extrapolated` and left out of the headline counts.
+
+## Fit the error model
+
+```
+python fetch_history.py data/raw/2026-12-20 --per-class 150 --days 30   # needs SPACETRACK_USER / SPACETRACK_PASS
+python fit_error.py data/history/2026-12-20 --out model/error_model.json
+python test_fit.py
+```
+
+Each older element set is propagated to the epoch of a newer one and compared there, giving position error against element-set age, per object class, as sigma = a + b * age in radial, along-track and normal directions. The test plants a known mean-motion error in synthetic histories and checks the fit recovers it. The downloaded history is not committed (Space-Track terms); only the fitted parameters are.
 
 ## Limitations (read first)
 
+- The fitted error is a spread against a newer element set, which has its own error, so it is an upper bound on single-set error.
+- The Starlink (asset) curve is not pure element-set ageing: 65% of its pairs differ by more than 20 km, because the satellites maneuver and fly in dense drag. It describes what an outside observer using public element sets can know, not what the operator knows about its own spacecraft.
+- The curves are fitted on ages up to about 6 days; beyond that the quadratic term is an extrapolation and results are flagged.
+- The sample is 150 Starlink objects and 150 debris objects over 30 days, not the full catalog.
 - Public orbital element sets (TLEs) carry no uncertainty data. Any collision probability computed from them needs an assumed or fitted position error. This project fits that error from the growth of prediction error with element-set age.
 - Miss distances below a few km are inside SGP4's own error at typical element ages, so a 54 m screening result is not a 54 m prediction. That is why the uncertainty model comes before any probability.
 - Probabilities here will not match operator numbers, which use proprietary tracking data and covariances.

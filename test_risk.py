@@ -44,6 +44,18 @@ def test_projection_ignores_motion_along_relative_velocity():
     assert np.allclose(d1, d2) and np.allclose(d1, 5.0)
 
 
+def test_quadratic_term_and_loader(tmp_path=None):
+    import json, pathlib, tempfile
+    s = risk.sigma_rtn(np.array([2.0]), {"R": (0, 0, 0), "T": (0.1, 0.2, 0.3), "N": (0, 0, 0)})
+    assert np.isclose(s[0, 1], 0.1 + 0.2 * 2 + 0.3 * 4)
+    fit = {k: {"a_km": 0.0, "b_km_per_day": 0.1, "c_km_per_day2": 0.01} for k in "RTN"}
+    j = {"classes": {"asset": {"fit": fit, "max_age_fitted_d": 5.7}, "debris": {"fit": fit, "max_age_fitted_d": 5.5}}}
+    p = pathlib.Path(tempfile.mkdtemp()) / "m.json"
+    p.write_text(json.dumps(j))
+    models, max_age = risk.load_model(p)
+    assert max_age == 5.5 and models["asset"]["T"] == (0.0, 0.1, 0.01)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

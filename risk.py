@@ -5,14 +5,15 @@ object a position uncertainty that grows with the age of its element set, combin
 encounter plane (perpendicular to the relative velocity), and integrate the resulting 2D Gaussian
 over the combined hard-body disk. That integral is the collision probability.
 
-    python risk.py results/screen_2026-12-20.csv data/raw/2026-12-20
+    python risk.py results/screen_2026-12-20.csv data/raw/2026-12-20 --model model/error_model.json
 
-THE UNCERTAINTY MODEL BELOW IS A PLACEHOLDER. It is a rough rule of thumb for public element sets,
-not something fitted to data. Replace MODEL with the fitted error-growth curves once available.
-Probabilities from a placeholder model are for checking the machinery, not for drawing conclusions.
+Without --model it falls back to a PLACEHOLDER error model, which only checks the machinery. With --model it uses
+the curves fitted by fit_error.py per object class. Those curves are valid only up to the oldest element age they
+were fitted on (about 7 days); encounters that rely on older element sets are flagged `extrapolated`.
 """
 import argparse
 import datetime as dt
+import json
 import pathlib
 
 import numpy as np
@@ -21,9 +22,10 @@ from sgp4.api import jday
 
 import screen
 
-# 1-sigma position error in km along Radial, Transverse (along-track), Normal: sigma = a + b * age_days.
-# PLACEHOLDER values: along-track error dominates and grows fastest, as it does for real element sets.
-MODEL = {"R": (0.2, 0.1), "T": (1.0, 2.0), "N": (0.3, 0.2)}
+# 1-sigma position error in km along Radial, Transverse (along-track), Normal: sigma = a + b*age + c*age^2 (age in days).
+# This is the PLACEHOLDER, used only when no --model is given. Fitted curves come from fit_error.py.
+MODEL = {"R": (0.2, 0.1, 0.0), "T": (1.0, 2.0, 0.0), "N": (0.3, 0.2, 0.0)}
+PLACEHOLDER = {"asset": MODEL, "debris": MODEL}
 HARD_BODY_KM = 0.010          # combined radius of the two objects: an assumption, 10 m
 ASSET_VALUE_USD = 500_000     # PLACEHOLDER replacement cost per asset: an assumption, set it with --asset-value
 MANEUVER_PC = 1e-4            # flag threshold; commonly used by operators, verify before citing
@@ -32,7 +34,21 @@ MANEUVER_PC = 1e-4            # flag threshold; commonly used by operators, veri
 def sigma_rtn(age_days, model=MODEL):
     """(n, 3) array of 1-sigma errors (km) in R, T, N for element sets of the given ages (days)."""
     age = np.maximum(np.asarray(age_days, float), 0.0)
-    return np.stack([model[k][0] + model[k][1] * age for k in "RTN"], axis=-1)
+    p = {k: tuple(model[k]) + (0.0,) * (3 - len(model[k])) for k in "RTN"}
+    return np.stack([p[k][0] + p[k][1] * age + p[k][2] * age**2 for k in "RTN"], axis=-1)
+
+
+def load_model(path):
+    """Fitted curves per class from fit_error.py's JSON: ({'asset': {...}, 'debris': {...}}, oldest age fitted, days)."""
+    j = json.loads(pathlib.Path(path).read_text())
+    models, max_age = {}, []
+    for cls, r in j["classes"].items():
+        models[cls] = {c: (p["a_km"], p["b_km_per_day"], p["c_km_per_day2"]) for c, p in r["fit"].items()}
+        max_age.append(r["max_age_fitted_d"])
+    for need in ("asset", "debris"):
+        if need not in models:
+            raise SystemExit(f"model file has no '{need}' class")
+    return models, min(max_age)
 
 
 def covariance_teme(r, v, sigma):
@@ -83,7 +99,7 @@ def state(sat, jd, fr):
     return None if err else (np.array(r), np.array(v))
 
 
-def assess(events, folder, model=MODEL, radius=HARD_BODY_KM, asset_value=ASSET_VALUE_USD):
+def assess(events, folder, models=PLACEHOLDER, max_age_fitted=None, radius=HARD_BODY_KM, asset_value=ASSET_VALUE_USD):
     recs = screen.load(folder)
     by_id = {x[1]["NORAD_CAT_ID"]: x[2] for x in recs}
     rows, dr, dv, ages = [], [], [], []
@@ -105,7 +121,7 @@ def assess(events, folder, model=MODEL, radius=HARD_BODY_KM, asset_value=ASSET_V
     age_a = np.array([x[4] for x in rows]); age_d = np.array([x[5] for x in rows])
 
     u1, u2, dmiss = encounter_plane(rd - ra, vd - va)
-    cov = covariance_teme(ra, va, sigma_rtn(age_a, model)) + covariance_teme(rd, vd, sigma_rtn(age_d, model))
+    cov = covariance_teme(ra, va, sigma_rtn(age_a, models['asset'])) + covariance_teme(rd, vd, sigma_rtn(age_d, models['debris']))
     P = np.stack([u1, u2], axis=1)                     # (n, 2, 3)
     cov2 = P @ cov @ np.swapaxes(P, 1, 2)
     pc = collision_probability(dmiss, cov2, radius)
@@ -119,7 +135,8 @@ def assess(events, folder, model=MODEL, radius=HARD_BODY_KM, asset_value=ASSET_V
         "sigma_plane_major_km": np.sqrt(np.linalg.eigvalsh(cov2)[:, 1]).round(3),
         "pc": pc, "expected_loss_usd": pc * asset_value,
     })
-    out["maneuver_flag"] = out["pc"] >= MANEUVER_PC
+    out["extrapolated"] = (np.maximum(age_a, age_d) > max_age_fitted) if max_age_fitted else False
+    out["maneuver_flag"] = (out["pc"] >= MANEUVER_PC) & ~out["extrapolated"]
     return out.sort_values("pc", ascending=False).reset_index(drop=True)
 
 
@@ -129,19 +146,25 @@ def main():
     ap.add_argument("folder", help="the snapshot folder the screening was run on")
     ap.add_argument("--asset-value", type=float, default=ASSET_VALUE_USD, help="USD per asset (placeholder default)")
     ap.add_argument("--radius-m", type=float, default=HARD_BODY_KM * 1000, help="combined hard-body radius in metres")
+    ap.add_argument("--model", default=None, help="fitted error model JSON from fit_error.py (default: placeholder)")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
     events = pd.read_csv(args.screening_csv)
-    out = assess(events, args.folder, radius=args.radius_m / 1000, asset_value=args.asset_value)
+    models, max_age = (load_model(args.model) if args.model else (PLACEHOLDER, None))
+    out = assess(events, args.folder, models, max_age, radius=args.radius_m / 1000, asset_value=args.asset_value)
     path = pathlib.Path(args.out or str(args.screening_csv).replace("screen_", "risk_"))
     out.to_csv(path, index=False)
-    print("WARNING: uncertainty model is a PLACEHOLDER (not fitted). Probabilities check the machinery only.")
+    if args.model:
+        print(f"uncertainty model: fitted ({args.model}), valid for element ages up to {max_age:.1f} d; older ones are flagged 'extrapolated'")
+    else:
+        print("WARNING: uncertainty model is a PLACEHOLDER (not fitted). Probabilities check the machinery only.")
     print(f"{len(out)} encounters -> {path}")
+    print(f"  extrapolated (element set older than the fitted range): {int(out.extrapolated.sum())}")
     for thr in (1e-4, 1e-5, 1e-6):
-        print(f"  Pc >= {thr:g}: {(out.pc >= thr).sum()}")
+        print(f"  Pc >= {thr:g}: {(out.pc >= thr).sum()} ({(out[~out.extrapolated].pc >= thr).sum()} excluding extrapolated)")
     print(f"  summed expected loss: ${out.expected_loss_usd.sum():,.2f} (asset value ${args.asset_value:,.0f}, placeholder)")
-    show = out[["asset", "debris", "tca_utc", "miss_km", "asset_elem_age_d", "debris_elem_age_d", "sigma_plane_major_km", "pc", "expected_loss_usd"]].head(10)
+    show = out[~out.extrapolated][["asset", "debris", "tca_utc", "miss_km", "asset_elem_age_d", "debris_elem_age_d", "sigma_plane_major_km", "pc", "expected_loss_usd"]].head(10)
     print(show.to_string(index=False, float_format=lambda v: f"{v:.3g}"))
 
 
