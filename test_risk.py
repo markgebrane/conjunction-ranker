@@ -56,6 +56,12 @@ def test_quadratic_term_and_loader(tmp_path=None):
     assert max_age == 5.5 and models["asset"]["T"] == (0.0, 0.1, 0.01)
 
 
+def test_confidence_gate():
+    c, r = risk.confidence(np.array([0.5, 1.5, 0.5, 2.0]), np.array([2.0, 2.0, 6.0, 6.0]))
+    assert list(c) == ["ok", "low", "low", "low"]
+    assert list(r) == ["", "asset age", "debris age", "asset+debris age"]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

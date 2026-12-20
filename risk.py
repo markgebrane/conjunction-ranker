@@ -29,6 +29,11 @@ PLACEHOLDER = {"asset": MODEL, "debris": MODEL}
 HARD_BODY_KM = 0.010          # combined radius of the two objects: an assumption, 10 m
 ASSET_VALUE_USD = 500_000     # PLACEHOLDER replacement cost per asset: an assumption, set it with --asset-value
 MANEUVER_PC = 1e-4            # flag threshold; commonly used by operators, verify before citing
+# Confidence gate, from the held-out test in crossval.py: Starlinks maneuver, so a propagated element set is
+# off by more than 20 km for 11% of objects at 0.5-1 d, 42% at 1-2 d and 72% at 2-3 d; debris stays at ~0%
+# up to 4.5 d. Above these ages the Gaussian error model is not trustworthy, whatever the fitted sigma says.
+ASSET_MAX_AGE_D = 1.0
+DEBRIS_MAX_AGE_D = 4.5
 
 
 def sigma_rtn(age_days, model=MODEL):
@@ -99,7 +104,16 @@ def state(sat, jd, fr):
     return None if err else (np.array(r), np.array(v))
 
 
-def assess(events, folder, models=PLACEHOLDER, max_age_fitted=None, radius=HARD_BODY_KM, asset_value=ASSET_VALUE_USD):
+def confidence(age_a, age_d, asset_max=ASSET_MAX_AGE_D, debris_max=DEBRIS_MAX_AGE_D):
+    """("ok" | "low", reason) per encounter from the element ages at TCA (days)."""
+    bad_a = np.asarray(age_a, float) > asset_max
+    bad_d = np.asarray(age_d, float) > debris_max
+    reason = np.where(bad_a & bad_d, "asset+debris age", np.where(bad_a, "asset age", np.where(bad_d, "debris age", "")))
+    return np.where(bad_a | bad_d, "low", "ok"), reason
+
+
+def assess(events, folder, models=PLACEHOLDER, max_age_fitted=None, radius=HARD_BODY_KM, asset_value=ASSET_VALUE_USD,
+           asset_max_age=ASSET_MAX_AGE_D, debris_max_age=DEBRIS_MAX_AGE_D):
     recs = screen.load(folder)
     by_id = {x[1]["NORAD_CAT_ID"]: x[2] for x in recs}
     rows, dr, dv, ages = [], [], [], []
@@ -136,8 +150,12 @@ def assess(events, folder, models=PLACEHOLDER, max_age_fitted=None, radius=HARD_
         "pc": pc, "expected_loss_usd": pc * asset_value,
     })
     out["extrapolated"] = (np.maximum(age_a, age_d) > max_age_fitted) if max_age_fitted else False
-    out["maneuver_flag"] = (out["pc"] >= MANEUVER_PC) & ~out["extrapolated"]
-    return out.sort_values("pc", ascending=False).reset_index(drop=True)
+    out["confidence"], out["low_confidence_reason"] = confidence(age_a, age_d, asset_max_age, debris_max_age)
+    ok = (out["confidence"] == "ok") & ~out["extrapolated"]
+    out["maneuver_flag"] = (out["pc"] >= MANEUVER_PC) & ok
+    out["needs_review"] = (out["pc"] >= MANEUVER_PC) & ~ok      # a high Pc from old elements: refresh the data, do not act on it
+    # trustworthy rows first: a large Pc from a stale element set must not sit at the top of the ranking
+    return out.assign(_ok=~ok).sort_values(["_ok", "pc"], ascending=[True, False]).drop(columns="_ok").reset_index(drop=True)
 
 
 def main():
@@ -147,19 +165,23 @@ def main():
     ap.add_argument("--asset-value", type=float, default=ASSET_VALUE_USD, help="USD per asset (placeholder default)")
     ap.add_argument("--radius-m", type=float, default=HARD_BODY_KM * 1000, help="combined hard-body radius in metres")
     ap.add_argument("--model", default=None, help="fitted error model JSON from fit_error.py (default: placeholder)")
+    ap.add_argument("--asset-max-age", type=float, default=ASSET_MAX_AGE_D, help="days; older asset element sets are marked low confidence")
+    ap.add_argument("--debris-max-age", type=float, default=DEBRIS_MAX_AGE_D, help="days; older debris element sets are marked low confidence")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
     events = pd.read_csv(args.screening_csv)
     models, max_age = (load_model(args.model) if args.model else (PLACEHOLDER, None))
-    out = assess(events, args.folder, models, max_age, radius=args.radius_m / 1000, asset_value=args.asset_value)
+    out = assess(events, args.folder, models, max_age, radius=args.radius_m / 1000, asset_value=args.asset_value,
+                 asset_max_age=args.asset_max_age, debris_max_age=args.debris_max_age)
     path = pathlib.Path(args.out or str(args.screening_csv).replace("screen_", "risk_"))
     out.to_csv(path, index=False)
     if args.model:
         print(f"uncertainty model: fitted ({args.model}), valid for element ages up to {max_age:.1f} d; older ones are flagged 'extrapolated'")
     else:
         print("WARNING: uncertainty model is a PLACEHOLDER (not fitted). Probabilities check the machinery only.")
-    print(f"{len(out)} encounters -> {path}")
+    n_ok = int((out["confidence"] == "ok").sum())
+    print(f"{len(out)} encounters -> {path}; {n_ok} high confidence (asset age <= {args.asset_max_age} d, debris age <= {args.debris_max_age} d), {len(out) - n_ok} low confidence")
     print(f"  extrapolated (element set older than the fitted range): {int(out.extrapolated.sum())}")
     for thr in (1e-4, 1e-5, 1e-6):
         print(f"  Pc >= {thr:g}: {(out.pc >= thr).sum()} ({(out[~out.extrapolated].pc >= thr).sum()} excluding extrapolated)")
