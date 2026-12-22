@@ -24,7 +24,13 @@
       objs.push({ name: o.OBJECT_NAME, id: o.NORAD_CAT_ID, cls: o.cls, rec, epoch: Date.parse(o.EPOCH + "Z") });
     }
     if (!/CelesTrak/i.test(sats.source || "")) fail("Test data, not real positions: " + (sats.source || "unknown source") + ".");
-    resize(); updateAge(); requestAnimationFrame(frame);
+    updateScope(); resize(); updateAge(); requestAnimationFrame(frame);
+  }
+  function updateScope() {
+    const n = { starlink: 0, station: 0, debris: 0 };
+    for (const o of objs) if (n[o.cls] !== undefined) n[o.cls]++;
+    $("scope").textContent = objs.length + " objects are shown: a sample of " + n.starlink + " Starlink satellites, " + n.station +
+      " stations and " + n.debris + " pieces of debris from well-known breakups. It is a sample, not the whole catalogue.";
   }
   Promise.all([
     fetch("data/sats.json", { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error("sats " + r.status); return r.json(); }),
@@ -188,6 +194,7 @@
   $("speeds").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-s]"); if (!b) return;
     speed = +b.dataset.s; lastFrame = performance.now();
+    if (speed === 1) { simT = Date.now(); pair = null; }  // "Real time" means now, not "play at 1x from wherever the clock is"
     document.querySelectorAll("#speeds button[data-s]").forEach((x) => x.classList.toggle("on", x === b));
   });
   $("now").addEventListener("click", () => { simT = Date.now(); speed = 1; pair = null; document.querySelectorAll("#speeds button[data-s]").forEach((x) => x.classList.toggle("on", x.dataset.s === "1")); });

@@ -13,6 +13,8 @@ Run:  python tools/fetch_live.py [--out docs/data/sats.json] [--ids asof_ids.jso
 import argparse, csv, gzip, io, json, os, sys, time, urllib.request
 from datetime import datetime, timezone
 
+import check_data  # same folder; python puts tools/ on the path when run as tools/fetch_live.py
+
 BASE = "https://celestrak.org/NORAD/elements/gp.php?GROUP={g}&FORMAT=csv"
 UA = "conjunction-ranker-live (student project, github.com/markgebrane/conjunction-ranker)"
 PAUSE_S = 6
@@ -98,25 +100,31 @@ def main():
         ints_in(json.load(open(a.ids)), priority)
         print(f"priority ids from {a.ids}: {len(priority)}")
 
-    objects, seen = [], set()
+    now = datetime.now(timezone.utc)
+    objects, seen, dropped = [], set(), 0
     for i, (group, cls, n) in enumerate(GROUPS):
         if i:
             time.sleep(PAUSE_S)
         rows = get(group)
-        print(f"{group}: {len(rows)} rows")
-        for r in pick(rows, n, priority):
+        # drop element sets that are too old to show (probably decayed or no longer tracked)
+        fresh = [r for r in rows if check_data.epoch_age_days(r, now) <= check_data.MAX_EPOCH_AGE_D]
+        dropped += len(rows) - len(fresh)
+        print(f"{group}: {len(rows)} rows, {len(rows) - len(fresh)} older than {check_data.MAX_EPOCH_AGE_D:g} d")
+        for r in pick(fresh, n, priority):
             nid = int(r["NORAD_CAT_ID"])
             if nid not in seen:
                 seen.add(nid)
                 objects.append(clean(r, cls))
 
-    if len(objects) < 50:
-        raise RuntimeError(f"only {len(objects)} objects, refusing to overwrite the data file")
     out = {
-        "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "CelesTrak GP (public)",
+        "stale_dropped": dropped,
         "objects": objects,
     }
+    bad = check_data.check(out, now=now)
+    if bad:  # refuse to write a file the page should not show; the old file stays
+        raise RuntimeError("data check failed: " + "; ".join(bad))
     os.makedirs(os.path.dirname(a.out) or ".", exist_ok=True)
     tmp = a.out + ".tmp"
     with open(tmp, "w") as f:

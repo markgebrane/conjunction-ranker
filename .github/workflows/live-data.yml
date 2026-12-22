@@ -1,36 +1,86 @@
 name: live-data
 
+# Builds the live page and deploys it to GitHub Pages WITHOUT committing the data file, so the
+# repository history does not grow with every refresh.
+#
+#  - schedule / manual run: fetch fresh public GP data from CelesTrak (one download per run),
+#    check it, deploy the site.
+#  - push that changes the page or this workflow: do NOT call CelesTrak again. Reuse the data
+#    file from the site that is already live, check it, deploy the site.
+# If a check fails the site is not touched and the old deployment stays up.
+
 on:
   schedule:
-    - cron: "17 */3 * * *"   # every 3 hours; CelesTrak GP data updates about every 2 hours
+    - cron: "17 */3 * * *"   # every 3 hours; CelesTrak GP data updates about every 2 hours. Do not shorten.
   workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "tools/fetch_live.py"
+      - "tools/check_data.py"
+      - ".github/workflows/live-data.yml"
 
 permissions:
-  contents: write
+  contents: read
+  pages: write
+  id-token: write
 
 concurrency:
-  group: live-data
+  group: pages
   cancel-in-progress: false
 
 jobs:
-  refresh:
+  build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      deploy: ${{ steps.mode.outputs.deploy }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Fetch public GP data from CelesTrak
-        run: python tools/fetch_live.py
-      - name: Commit the data file
+
+      - name: Get the data file
+        id: mode
+        env:
+          EVENT: ${{ github.event_name }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/data/sats.json
-          if git diff --cached --quiet; then
-            echo "no change"
+          if [ "$EVENT" = "push" ]; then
+            # Reuse the data that is already live. Never call CelesTrak from a push.
+            owner="${GITHUB_REPOSITORY_OWNER,,}"
+            repo="${GITHUB_REPOSITORY#*/}"
+            url="https://${owner}.github.io/${repo}/data/sats.json"
+            mkdir -p docs/data
+            if curl -fsSL --max-time 30 -o docs/data/sats.json "$url" \
+               && python tools/check_data.py docs/data/sats.json; then
+              echo "deploy=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice::No usable data on the live site yet. Run this workflow once by hand (Actions, live-data, Run workflow) to fetch and deploy."
+              rm -f docs/data/sats.json
+              echo "deploy=false" >> "$GITHUB_OUTPUT"
+            fi
           else
-            git commit -m "live data: refresh public GP element sets"
-            git push
+            python tools/fetch_live.py
+            python tools/check_data.py docs/data/sats.json --max-age-h 1
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Upload the site
+        if: steps.mode.outputs.deploy == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
