@@ -36,7 +36,15 @@ from sgp4.api import Satrec
 BINS = [0.0, 0.5, 1.0, 2.0, 3.0, 4.5, 7.0]     # element-set age bins, days
 GROSS_KM = 20.0                                 # a pair this far apart is counted as a gross outlier
 COMPONENTS = ("R", "T", "N")
+ALT_SPLIT_KM = 420.0       # assets below this altitude are fitted as their own class, "asset_low"
+MU_KM3_S2 = 398600.4418
+R_EARTH_KM = 6378.137
 
+
+def altitude_km(sat):
+    """Mean altitude from an element set's mean motion (sgp4 keeps it in rad/min)."""
+    n = sat.no_kozai / 60.0
+    return (MU_KM3_S2 / n ** 2) ** (1.0 / 3.0) - R_EARTH_KM
 
 def normalize(fields):
     """Space-Track gives strings and may write the epoch with a space or without microseconds."""
@@ -97,7 +105,7 @@ def rtn_diff(old, new):
     return float(d @ R), float(d @ T), float(d @ N)
 
 
-def collect(objs, max_age=7.0, max_pairs=400, seed=1):
+def collect(objs, max_age=7.0, max_pairs=400, seed=1, alt_split_km=ALT_SPLIT_KM):
     rng = random.Random(seed)
     rows = []
     for norad, (cls, sets) in objs.items():
@@ -110,11 +118,14 @@ def collect(objs, max_age=7.0, max_pairs=400, seed=1):
                 cand.append((i, j, age))
         if len(cand) > max_pairs:
             cand = rng.sample(cand, max_pairs)
-        for i, j, age in cand:
-            d = rtn_diff(sets[i][1], sets[j][1])
-            if d is not None:
-                rows.append((cls, norad, age) + d)
-    return rows
+        for i, j, age in cand:                                    # 8 spaces
+            d = rtn_diff(sets[i][1], sets[j][1])                  # 12
+            if d is not None:                                     # 12
+                c = cls                                           # 16
+                if alt_split_km and cls == "asset" and altitude_km(sets[i][1]) < alt_split_km:   # 16
+                    c = "asset_low"                               # 20
+                rows.append((c, norad, age) + d)                  # 16
+    return rows                                                   # 4
 
 
 def robust_sigma(x):
@@ -162,6 +173,7 @@ def main():
     ap.add_argument("--max-age", type=float, default=7.0, help="largest element-set age to use, days")
     ap.add_argument("--max-pairs", type=int, default=400, help="pairs sampled per object")
     ap.add_argument("--out", default="model/error_model.json")
+    ap.add_argument("--alt-split-km", type=float, default=ALT_SPLIT_KM, help="fit assets below this altitude as class asset_low; 0 turns the split off")
     args = ap.parse_args()
 
     objs, kept, skipped, first_err = load_history(args.folder)
@@ -170,8 +182,7 @@ def main():
         print(f"  first parse error: {first_err}")
     if not kept:
         raise SystemExit("nothing usable; send me the first parse error above")
-    rows = collect(objs, args.max_age, args.max_pairs)
-    print(f"{len(rows)} element-set pairs")
+    rows = collect(objs, args.max_age, args.max_pairs, alt_split_km=args.alt_split_km)
     result = fit(rows)
     for cls, r in result.items():
         print(f"\n== {cls}: {r['n_pairs']} pairs, gross outliers (>{GROSS_KM:g} km): {100 * r['gross_outlier_fraction']:.1f}%")
@@ -182,6 +193,7 @@ def main():
             print(f"  fit {c}: sigma = {p['a_km']:.3f} + {p['b_km_per_day']:.3f}*age + {p['c_km_per_day2']:.3f}*age^2   (worst bin off by {100 * p['max_rel_error']:.0f}%)")
     meta = {"fitted_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M"),
             "max_age_days": args.max_age,
+            "alt_split_km": args.alt_split_km,
             "note": "Pair-difference spread vs a newer element set: an upper bound on single-set error. Derived values only."}
     out = pathlib.Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
