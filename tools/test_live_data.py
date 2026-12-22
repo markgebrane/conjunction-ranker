@@ -20,11 +20,13 @@ def epoch(hours_old):
 def obj(i, cls, hours_old=5.0):
     return {"OBJECT_NAME": f"{cls}-{i}", "EPOCH": epoch(hours_old), "MEAN_MOTION": 15.1, "ECCENTRICITY": 0.001,
             "INCLINATION": 53.0, "RA_OF_ASC_NODE": 10.0, "ARG_OF_PERICENTER": 20.0, "MEAN_ANOMALY": 30.0,
-            "BSTAR": 1e-4, "NORAD_CAT_ID": {"starlink": 40000, "debris": 50000, "station": 60000}[cls] + i, "cls": cls}
+            "BSTAR": 1e-4, "MEAN_MOTION_DOT": 1e-5, "MEAN_MOTION_DDOT": 0.0,
+            "NORAD_CAT_ID": {"starlink": 100000, "active": 200000, "debris": 300000, "station": 400000}[cls] + i, "cls": cls}
 
 
-def good_doc():
-    objs = [obj(i, "starlink") for i in range(150)] + [obj(i, "debris") for i in range(90)] + [obj(i, "station") for i in range(17)]
+def good_doc(n_star=9500, n_active=3400):
+    objs = ([obj(i, "starlink") for i in range(n_star)] + [obj(i, "active") for i in range(n_active)]
+            + [obj(i, "debris") for i in range(90)] + [obj(i, "station") for i in range(17)])
     return {"generated_utc": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"), "source": "CelesTrak GP (public)", "objects": objs}
 
 
@@ -38,6 +40,8 @@ def test_each_problem_is_caught():
     assert any("not CelesTrak" in b for b in C.check(d, now=NOW))
     d = good_doc(); d["objects"] = d["objects"][:100]
     assert any("only 100 objects" in b for b in C.check(d, now=NOW))
+    d = good_doc(n_active=500)
+    assert any("class active" in b for b in C.check(d, now=NOW))
     d = good_doc(); d["objects"] = [o for o in d["objects"] if o["cls"] != "debris"]
     assert any("class debris" in b for b in C.check(d, now=NOW))
     d = good_doc(); d["objects"][3]["EPOCH"] = epoch(24 * 12)       # 12 days old
@@ -61,16 +65,17 @@ def fake_rows(group, n, base, hours_old_fn):
     rows = []
     for k in range(n):
         r = {h: "1" for h in F.FIELDS}
-        r.update(OBJECT_NAME=f"{group}-{k}", OBJECT_ID="2000-001A", EPOCH=epoch(hours_old_fn(k)), MEAN_MOTION="15.1",
+        name = f"STARLINK-{k}" if group == "active" and k % 10 < 7 else f"{group}-{k}"
+        r.update(OBJECT_NAME=name, OBJECT_ID="2000-001A", EPOCH=epoch(hours_old_fn(k)), MEAN_MOTION="15.1",
                  ECCENTRICITY="0.001", INCLINATION="53", RA_OF_ASC_NODE="10", ARG_OF_PERICENTER="20", MEAN_ANOMALY="30",
-                 EPHEMERIS_TYPE="0", CLASSIFICATION_TYPE="U", NORAD_CAT_ID=str(base + k), ELEMENT_SET_NO="999",
-                 REV_AT_EPOCH="5", BSTAR="0.0001", MEAN_MOTION_DOT="0.00001", MEAN_MOTION_DDOT="0")
+                 NORAD_CAT_ID=str(base + k), BSTAR="0.0001", MEAN_MOTION_DOT="0.00001", MEAN_MOTION_DDOT="0")
         rows.append(r)
     return rows
 
 
-SIZES = {"stations": (30, 25000), "starlink": (9000, 44000), "cosmos-1408-debris": (500, 49000),
-         "iridium-33-debris": (300, 24900), "cosmos-2251-debris": (800, 34000), "fengyun-1c-debris": (2900, 29000)}
+# the station ids (25000..25029) also appear at the start of the active list, as the real ISS does
+SIZES = {"stations": (30, 25000), "active": (13000, 25000), "cosmos-1408-debris": (500, 49000),
+         "iridium-33-debris": (300, 24900), "cosmos-2251-debris": (800, 34000), "fengyun-1c-debris": (2900, 60000)}
 
 
 def run_main(get, out, ids="/nonexistent.json"):
@@ -93,8 +98,26 @@ def test_fetch_drops_stale_and_writes():
     assert C.check(d) == [], C.check(d)
     assert d["stale_dropped"] > 0
     assert all(C.epoch_age_days(o, datetime.now(timezone.utc)) <= C.MAX_EPOCH_AGE_D for o in d["objects"])
-    print(f"ok fetch writes a checked file, dropped {d['stale_dropped']} stale rows, kept {len(d['objects'])} objects")
+    ids = [o["NORAD_CAT_ID"] for o in d["objects"]]
+    assert len(ids) == len(set(ids)), "an object appears twice"
+    cls = {o["NORAD_CAT_ID"]: o["cls"] for o in d["objects"]}
+    assert all(cls[i] == "station" for i in range(25000, 25030) if i in cls), "stations must stay stations"
+    assert d["counts"] == C.class_counts(d) and d["group_rows"]["active"] == 13000
+    assert set(d["objects"][0]) == set(F.FIELDS) | {"cls"}, "only the needed fields are written"
+    print(f"ok fetch writes a checked file: {d['counts']}, dropped {d['stale_dropped']} stale rows, "
+          f"{os.path.getsize(out) / 1e6:.1f} MB")
     return out
+
+
+def test_previous_comparison():
+    new = good_doc(); old = good_doc(n_star=10000, n_active=3500)
+    assert C.compare_previous(new, old) == []                       # normal wobble
+    short = good_doc(n_star=7000)
+    assert any("class starlink fell" in b for b in C.compare_previous(short, old))
+    assert any("total fell" in b for b in C.compare_previous(short, old))
+    assert C.compare_previous(new, {"objects": []}) == []           # nothing to compare with
+    assert C.compare_previous(new, "garbage") == []
+    print("ok a big drop against the live file is refused, normal change is not")
 
 
 def test_failed_check_keeps_old_file():
@@ -123,6 +146,7 @@ def test_failed_check_keeps_old_file():
 if __name__ == "__main__":
     test_good_passes()
     test_each_problem_is_caught()
+    test_previous_comparison()
     test_fetch_drops_stale_and_writes()
     test_failed_check_keeps_old_file()
     print("ALL OK")

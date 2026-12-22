@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Fetch a small, fixed set of public GP element sets from CelesTrak for the live page.
+"""Fetch public GP element sets from CelesTrak for the live page: the whole active catalogue
+(about 13,000 satellites), the space stations, and a sample of debris from four breakups.
 
 Writes docs/data/sats.json. Standard library only.
 
 Politeness rules (CelesTrak usage policy): GP data updates about every 2 hours, so this runs
-every 3 hours at most, makes one request per group, runs the requests one after another with a
-pause, sends a User-Agent that names the project, asks for gzip, uses CSV, and stops at the
-first non-200 answer (no retries). On any error the existing file is left untouched.
+every 3 hours at most, makes one request per group (6 in all: stations, active, 4 debris
+groups), runs the requests one after another with a pause, sends a User-Agent that names the
+project, asks for gzip, uses CSV, and stops at the first non-200 answer (no retries). On any
+error the existing file is left untouched.
 
 Run:  python tools/fetch_live.py [--out docs/data/sats.json] [--ids asof_ids.json]
 """
@@ -19,22 +21,32 @@ BASE = "https://celestrak.org/NORAD/elements/gp.php?GROUP={g}&FORMAT=csv"
 UA = "conjunction-ranker-live (student project, github.com/markgebrane/conjunction-ranker)"
 PAUSE_S = 6
 
-# (group, class label, how many to keep)
+# (group, class label, how many to keep; None = keep all). Order matters: an object is kept in the
+# first group that lists it, so stations stay "station" and are not repeated under "active".
+# The class for the active group is decided per object (see classify).
 GROUPS = [
-    ("stations", "station", 40),
-    ("starlink", "starlink", 150),
+    ("stations", "station", None),
+    ("active", "active", None),
     ("cosmos-1408-debris", "debris", 30),
     ("iridium-33-debris", "debris", 30),
     ("cosmos-2251-debris", "debris", 30),
     ("fengyun-1c-debris", "debris", 30),
 ]
+# Only the fields the page needs (satellite.js json2satrec reads exactly these, plus the name and
+# designator for display). Dropping the rest keeps the file at about 5 MB raw, 1 MB gzipped.
 FIELDS = ["OBJECT_NAME", "OBJECT_ID", "EPOCH", "MEAN_MOTION", "ECCENTRICITY", "INCLINATION",
-          "RA_OF_ASC_NODE", "ARG_OF_PERICENTER", "MEAN_ANOMALY", "EPHEMERIS_TYPE",
-          "CLASSIFICATION_TYPE", "NORAD_CAT_ID", "ELEMENT_SET_NO", "REV_AT_EPOCH", "BSTAR",
+          "RA_OF_ASC_NODE", "ARG_OF_PERICENTER", "MEAN_ANOMALY", "NORAD_CAT_ID", "BSTAR",
           "MEAN_MOTION_DOT", "MEAN_MOTION_DDOT"]
 NUMERIC = {"MEAN_MOTION", "ECCENTRICITY", "INCLINATION", "RA_OF_ASC_NODE", "ARG_OF_PERICENTER",
            "MEAN_ANOMALY", "BSTAR", "MEAN_MOTION_DOT", "MEAN_MOTION_DDOT"}
-INTS = {"EPHEMERIS_TYPE", "NORAD_CAT_ID", "ELEMENT_SET_NO", "REV_AT_EPOCH"}
+INTS = {"NORAD_CAT_ID"}
+
+
+def classify(row, default):
+    """Starlink by name inside the active list; everything else active stays 'active'."""
+    if default == "active" and row["OBJECT_NAME"].upper().startswith("STARLINK"):
+        return "starlink"
+    return default
 
 
 def get(group):
@@ -101,24 +113,31 @@ def main():
         print(f"priority ids from {a.ids}: {len(priority)}")
 
     now = datetime.now(timezone.utc)
-    objects, seen, dropped = [], set(), 0
+    objects, seen, dropped, group_rows = [], set(), 0, {}
     for i, (group, cls, n) in enumerate(GROUPS):
         if i:
             time.sleep(PAUSE_S)
         rows = get(group)
+        group_rows[group] = len(rows)
         # drop element sets that are too old to show (probably decayed or no longer tracked)
         fresh = [r for r in rows if check_data.epoch_age_days(r, now) <= check_data.MAX_EPOCH_AGE_D]
         dropped += len(rows) - len(fresh)
         print(f"{group}: {len(rows)} rows, {len(rows) - len(fresh)} older than {check_data.MAX_EPOCH_AGE_D:g} d")
-        for r in pick(fresh, n, priority):
+        chosen = fresh if n is None else pick(fresh, n, priority)
+        for r in chosen:
             nid = int(r["NORAD_CAT_ID"])
             if nid not in seen:
                 seen.add(nid)
-                objects.append(clean(r, cls))
+                objects.append(clean(r, classify(r, cls)))
 
+    counts = {}
+    for o in objects:
+        counts[o["cls"]] = counts.get(o["cls"], 0) + 1
     out = {
         "generated_utc": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "CelesTrak GP (public)",
+        "counts": counts,                 # objects in this file, by class
+        "group_rows": group_rows,         # rows CelesTrak returned per group (the catalogue size)
         "stale_dropped": dropped,
         "objects": objects,
     }

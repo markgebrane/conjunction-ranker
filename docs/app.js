@@ -1,37 +1,56 @@
 (function () {
+  const VER = ((document.currentScript && document.currentScript.src.split("?")[1]) || "");   // "v=abc1234", set by the workflow
   const sat = window.satellite, C = window.CollisionCore;
   const $ = (id) => document.getElementById(id);
   const RE = 6378.137;
-  const COL = { starlink: "#59d2e8", station: "#6fd49a", debris: "#ff6f6f", sel: "#ffb454" };
-  const NAMES = { starlink: "Starlink", station: "Station", debris: "Debris" };
+  const COL = { starlink: "#59d2e8", active: "#b7a6ff", station: "#6fd49a", debris: "#ff6f6f", sel: "#ffb454" };
+  const NAMES = { starlink: "Starlink", active: "Active satellite", station: "Station", debris: "Debris" };
+  const CLS = ["active", "starlink", "debris", "station"];     // also the draw order: stations end up on top
+  const show = { starlink: true, active: true, station: true, debris: true };
 
-  let objs = [], coast = [], meta = null;
+  let recs = [], meta = null, coast = [];
+  let name = [], nid = [], clsOf = [], epMs = [], byCls = {};
+  let N = 0;
   let simT = Date.now(), speed = 1, lastFrame = performance.now();
   const view = { lon: 0.8, lat: 0.45, zoom: 1 };
-  const show = { starlink: true, station: true, debris: true };
-  let selected = -1, pair = null, drawn = [], trail = null;
+  let selected = -1, pair = null, trail = null, chosen = null;
   const cv = $("globe"), g = cv.getContext("2d");
   let W = 600, H = 600, dpr = 1;
+
+  // positions: two ECI keyframes, interpolated every frame (the orbit is nearly straight over 30-120 s)
+  let A = null, B = null, E = null, SX = null, SY = null, VIS = null;
+  const kf = { tA: 0, tB: 0, step: 0, ok: false };
 
   function fail(msg) { const b = $("banner"); b.hidden = false; b.textContent = msg; }
 
   // ---------- load
   function boot(sats, cst) {
     meta = sats; coast = cst.map((r) => r.map(([lo, la]) => unit(la, lo)));
+    const raw = [];
     for (const o of sats.objects) {
       let rec; try { rec = sat.json2satrec(o); } catch (e) { continue; }
       if (!rec || rec.error) continue;
-      objs.push({ name: o.OBJECT_NAME, id: o.NORAD_CAT_ID, cls: o.cls, rec, epoch: Date.parse(o.EPOCH + "Z") });
+      recs.push(rec); raw.push(o);
+      name.push(o.OBJECT_NAME); nid.push(o.NORAD_CAT_ID); clsOf.push(o.cls);
+      epMs.push((rec.jdsatepoch - 2440587.5) * 86400000);
     }
+    N = recs.length;
+    for (const c of CLS) byCls[c] = [];
+    for (let i = 0; i < N; i++) (byCls[clsOf[i]] || (byCls[clsOf[i]] = [])).push(i);
+    for (const c of Object.keys(byCls)) byCls[c] = Int32Array.from(byCls[c]);
+    A = new Float32Array(3 * N); B = new Float32Array(3 * N); E = new Float32Array(3 * N);
+    SX = new Float32Array(N); SY = new Float32Array(N); VIS = new Uint8Array(N);
     if (!/CelesTrak/i.test(sats.source || "")) fail("Test data, not real positions: " + (sats.source || "unknown source") + ".");
+    startWorker(raw);
     updateScope(); resize(); updateAge(); requestAnimationFrame(frame);
   }
   function updateScope() {
-    const n = { starlink: 0, station: 0, debris: 0 };
-    for (const o of objs) if (n[o.cls] !== undefined) n[o.cls]++;
-    const sc = $("scope"); if (!sc) return;
-    sc.textContent = objs.length + " objects are shown: a sample of " + n.starlink + " Starlink satellites, " + n.station +
-      " stations and " + n.debris + " pieces of debris from well-known breakups. It is a sample, not the whole catalogue.";
+    const s = $("scope"); if (!s) return;       // an older cached copy of the page may lack it
+    const n = (c) => (byCls[c] ? byCls[c].length : 0);
+    const cat = meta && meta.group_rows && meta.group_rows.active;
+    s.textContent = N.toLocaleString("en-US") + " objects are shown: " + n("starlink").toLocaleString("en-US") + " Starlink and " +
+      n("active").toLocaleString("en-US") + " other active satellites" + (cat ? " (the whole public active catalogue, " + cat.toLocaleString("en-US") + " entries in the latest update)" : "") +
+      ", " + n("station") + " stations and a sample of " + n("debris") + " pieces of debris. Most tracked debris is not shown yet.";
   }
   Promise.all([
     fetch("data/sats.json", { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error("sats " + r.status); return r.json(); }),
@@ -61,17 +80,38 @@
   }
   window.addEventListener("resize", resize);
 
-  // ---------- state of the sky at simT
-  let cur = [];
+  // ---------- positions of everything at simT
+  function keyframe(t, out) {
+    for (let i = 0; i < N; i++) {
+      const r = sat.sgp4(recs[i], (t - epMs[i]) / 60000), p = r && r.position;
+      if (p && typeof p.x === "number") { out[3 * i] = p.x; out[3 * i + 1] = p.y; out[3 * i + 2] = p.z; } else out[3 * i] = NaN;
+    }
+  }
+  function ensureKeyframes() {
+    const step = speed > 60 ? 120000 : 30000;
+    if (!kf.ok || kf.step !== step || simT < kf.tA || simT > kf.tB + step) {
+      kf.step = step; kf.tA = simT; kf.tB = simT + step; keyframe(kf.tA, A); keyframe(kf.tB, B); kf.ok = true;
+    } else if (simT > kf.tB) {                       // roll forward: B becomes A, compute a new B
+      const t = A; A = B; B = t; kf.tA = kf.tB; kf.tB = kf.tA + step; keyframe(kf.tB, B);
+    }
+  }
   function propagateAll(ms) {
-    const d = new Date(ms), gm = sat.gstime(d); cur = new Array(objs.length);
-    for (let i = 0; i < objs.length; i++) {
-      const p = sat.propagate(objs[i].rec, d);
-      if (!p || !p.position || typeof p.position.x !== "number") { cur[i] = null; continue; }
-      const e = sat.eciToEcf(p.position, gm);
-      cur[i] = { x: e.x, y: e.y, z: e.z, eci: p.position, vel: p.velocity };
+    ensureKeyframes();
+    const f = (ms - kf.tA) / (kf.tB - kf.tA), gm = sat.gstime(new Date(ms)), cg = Math.cos(gm), sg = Math.sin(gm);
+    for (let i = 0; i < N; i++) {
+      const ax = A[3 * i];
+      if (ax !== ax) { E[3 * i] = NaN; continue; }
+      let bx = B[3 * i], by = B[3 * i + 1], bz = B[3 * i + 2];
+      if (bx !== bx) { bx = ax; by = A[3 * i + 1]; bz = A[3 * i + 2]; }
+      const x = ax + f * (bx - ax), y = A[3 * i + 1] + f * (by - A[3 * i + 1]), z = A[3 * i + 2] + f * (bz - A[3 * i + 2]);
+      E[3 * i] = x * cg + y * sg; E[3 * i + 1] = -x * sg + y * cg; E[3 * i + 2] = z;
     }
     return gm;
+  }
+  // exact state of one object (used for the panel, the trail and a chosen pass)
+  function exact(i, ms) {
+    const r = sat.sgp4(recs[i], (ms - epMs[i]) / 60000);
+    return r && r.position && typeof r.position.x === "number" ? r : null;
   }
 
   // ---------- drawing
@@ -85,6 +125,19 @@
     }
     g.stroke();
   }
+  function project() {
+    const c = Math.cos(view.lon), s = Math.sin(view.lon), cl = Math.cos(view.lat), sl = Math.sin(view.lat);
+    const R = Math.min(W, H) * 0.42 * view.zoom, cx = W / 2, cy = H / 2, k = 1 / RE;
+    for (let i = 0; i < N; i++) {
+      if (!show[clsOf[i]] || E[3 * i] !== E[3 * i]) { VIS[i] = 0; continue; }
+      const x = E[3 * i] * k, y = E[3 * i + 1] * k, z = E[3 * i + 2] * k;
+      const xr = x * c + y * s, yr = -x * s + y * c;
+      const depth = xr * cl + z * sl, up = z * cl - xr * sl;
+      if (depth < 0 && yr * yr + up * up < 1) { VIS[i] = 0; continue; }   // behind the globe
+      SX[i] = cx + yr * R; SY[i] = cy - up * R; VIS[i] = depth < 0 ? 2 : 1;
+    }
+  }
+  function dot(i, r) { g.beginPath(); g.arc(SX[i], SY[i], r, 0, 2 * Math.PI); g.fill(); }
   function draw(gm) {
     g.clearRect(0, 0, W, H);
     const R = Math.min(W, H) * 0.42 * view.zoom, cx = W / 2, cy = H / 2;
@@ -92,42 +145,48 @@
     gr.addColorStop(0, "#16264a"); gr.addColorStop(1, "#0a1226");
     g.beginPath(); g.arc(cx, cy, R, 0, 2 * Math.PI); g.fillStyle = gr; g.fill();
     g.strokeStyle = "#22305a"; g.lineWidth = 1; g.stroke();
-    // graticule
     for (let la = -60; la <= 60; la += 30) { const pts = []; for (let lo = -180; lo <= 180; lo += 6) pts.push(unit(la, lo)); drawPoly(pts, "rgba(89,120,200,.18)", 1); }
     for (let lo = -180; lo < 180; lo += 30) { const pts = []; for (let la = -90; la <= 90; la += 6) pts.push(unit(la, lo)); drawPoly(pts, "rgba(89,120,200,.18)", 1); }
     for (const ring of coast) drawPoly(ring, "rgba(142,171,230,.75)", 1);
 
     // selected orbit
     const k = selected;
-    if (k >= 0 && cur[k]) {
+    if (k >= 0 && E[3 * k] === E[3 * k]) {
       if (!trail || trail.k !== k || Math.abs(trail.t - simT) > 120000) trail = makeTrail(k);
       if (trail.pts.length) { const pts = trail.pts.map((e) => { const q = sat.eciToEcf(e, gm); return [q.x / RE, q.y / RE, q.z / RE]; }); drawPoly(pts, "rgba(255,180,84,.55)", 1.5); }
     }
-    // objects
-    drawn = [];
-    for (let i = 0; i < objs.length; i++) {
-      const o = objs[i], c = cur[i];
-      if (!c || !show[o.cls]) continue;
-      const p = proj(c.x / RE, c.y / RE, c.z / RE);
-      if (p.depth < 0 && p.u * p.u + p.v * p.v < 1) continue;
-      const isSel = i === selected || (pair && (i === pair.i || i === pair.j));
-      g.beginPath(); g.arc(p.x, p.y, isSel ? 4.5 : 2.2, 0, 2 * Math.PI);
-      g.fillStyle = isSel ? COL.sel : COL[o.cls] || "#fff"; g.globalAlpha = p.depth < 0 ? 0.45 : 1; g.fill(); g.globalAlpha = 1;
-      drawn.push({ i, x: p.x, y: p.y });
+    // objects: far side first (dim), then near side, one fill colour per class
+    project();
+    const sz = view.zoom > 2.5 ? 3 : 2, h = sz / 2;
+    for (const pass of [2, 1]) {
+      g.globalAlpha = pass === 2 ? 0.4 : 1;
+      for (const c of CLS) {
+        const list = byCls[c]; if (!list || !show[c]) continue;
+        g.fillStyle = COL[c];
+        for (let j = 0; j < list.length; j++) { const i = list[j]; if (VIS[i] === pass) g.fillRect(SX[i] - h, SY[i] - h, sz, sz); }
+      }
     }
-    if (pair && cur[pair.i] && cur[pair.j]) {
-      const a = cur[pair.i], b = cur[pair.j], pa = proj(a.x / RE, a.y / RE, a.z / RE), pb = proj(b.x / RE, b.y / RE, b.z / RE);
-      g.strokeStyle = COL.sel; g.lineWidth = 1; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(pa.x, pa.y); g.lineTo(pb.x, pb.y); g.stroke(); g.setLineDash([]);
+    g.globalAlpha = 1;
+    g.fillStyle = COL.sel;
+    if (selected >= 0 && VIS[selected]) dot(selected, 5);
+    if (pair && pair.j >= 0 && VIS[pair.j]) dot(pair.j, 5);
+    if (pair && VIS[pair.i] && VIS[pair.j]) {
+      g.strokeStyle = COL.sel; g.lineWidth = 1; g.setLineDash([4, 4]); g.beginPath(); g.moveTo(SX[pair.i], SY[pair.i]); g.lineTo(SX[pair.j], SY[pair.j]); g.stroke(); g.setLineDash([]);
     }
   }
   function makeTrail(k) {
-    const o = objs[k], period = 2 * Math.PI / o.rec.no; // minutes
+    const period = 2 * Math.PI / recs[k].no;     // minutes
     const pts = [], n = 120;
     for (let s = 0; s <= n; s++) {
-      const p = sat.propagate(o.rec, new Date(simT + (s / n) * period * 60000));
-      if (p && p.position && typeof p.position.x === "number") pts.push(p.position);
+      const p = exact(k, simT + (s / n) * period * 60000);
+      if (p) pts.push(p.position);
     }
     return { k, t: simT, pts };
+  }
+  function centerOn(i) {
+    if (E[3 * i] !== E[3 * i]) return;
+    view.lon = Math.atan2(E[3 * i + 1], E[3 * i]);
+    view.lat = Math.max(-1.5, Math.min(1.5, Math.asin(E[3 * i + 2] / Math.hypot(E[3 * i], E[3 * i + 1], E[3 * i + 2]))));
   }
 
   // ---------- selection panel
@@ -136,11 +195,11 @@
     for (const [a, b] of rows) { const dt = document.createElement("dt"), dd = document.createElement("dd"); dt.textContent = a; dd.textContent = b; dl.append(dt, dd); }
   }
   function updateSel() {
-    if (selected < 0 || !cur[selected]) { if (selected < 0) info([["Nothing selected", "click a dot"]]); return; }
-    const o = objs[selected], c = cur[selected], gm = sat.gstime(new Date(simT));
-    const geo = sat.eciToGeodetic(c.eci, gm), v = Math.hypot(c.vel.x, c.vel.y, c.vel.z);
-    const ageD = (simT - o.epoch) / 86400000;
-    info([["Name", o.name], ["NORAD id", String(o.id)], ["Type", NAMES[o.cls] || o.cls],
+    if (selected < 0) { info([["Nothing selected", "click a dot"]]); return; }
+    const r = exact(selected, simT); if (!r) { info([["Name", name[selected]], ["State", "no valid position (decayed?)"]]); return; }
+    const gm = sat.gstime(new Date(simT)), geo = sat.eciToGeodetic(r.position, gm), v = Math.hypot(r.velocity.x, r.velocity.y, r.velocity.z);
+    const ageD = (simT - epMs[selected]) / 86400000;
+    info([["Name", name[selected]], ["NORAD id", String(nid[selected])], ["Type", NAMES[clsOf[selected]] || clsOf[selected]],
       ["Altitude", geo.height.toFixed(0) + " km"], ["Speed", v.toFixed(2) + " km/s"],
       ["Latitude", sat.degreesLat(geo.latitude).toFixed(1) + " deg"], ["Longitude", sat.degreesLong(geo.longitude).toFixed(1) + " deg"],
       ["Element set age", ageD.toFixed(2) + " days"]]);
@@ -163,13 +222,14 @@
   function updateAge() {
     if (!meta) return;
     const mins = Math.round((Date.now() - Date.parse(meta.generated_utc)) / 60000);
-    const ages = objs.map((o) => (Date.now() - o.epoch) / 3600000).sort((a, b) => a - b);
+    const ages = []; for (let i = 0; i < N; i += 7) ages.push((Date.now() - epMs[i]) / 3600000);   // every 7th is plenty for a median
+    ages.sort((a, b) => a - b);
     const med = ages.length ? ages[Math.floor(ages.length / 2)] : NaN;
     const stale = mins > 8 * 60;
     const el = $("age"); el.className = "badge" + (stale ? " bad" : "");
     el.innerHTML = "";
     const b = document.createElement("b"); b.textContent = (mins >= 120 ? Math.floor(mins / 60) + " h " + (mins % 60) + " m" : mins + " min") + " old";
-    el.append("Data fetched ", b, " | median element set age " + (isNaN(med) ? "?" : med.toFixed(1) + " h") + " | " + objs.length + " objects");
+    el.append("Data fetched ", b, " | median element set age " + (isNaN(med) ? "?" : med.toFixed(1) + " h") + " | " + N.toLocaleString("en-US") + " objects");
   }
 
   // ---------- interaction
@@ -185,12 +245,22 @@
     if (drag && drag.moved < 5) pick(e.clientX, e.clientY);
     drag = null;
   });
-  cv.addEventListener("wheel", (e) => { e.preventDefault(); view.zoom = Math.max(0.6, Math.min(4, view.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1))); }, { passive: false });
+  cv.addEventListener("wheel", (e) => { e.preventDefault(); view.zoom = Math.max(0.6, Math.min(8, view.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1))); }, { passive: false });
+  function select(i) {
+    selected = i; pair = null; chosen = null; trail = null; $("pcbox").hidden = true; $("hits").textContent = "";
+    $("find").disabled = !(i >= 0 && workerReady);
+    $("hits-cap").textContent = i >= 0 ? "Ready. The search checks every object in the catalogue against " + name[i] + " for the next 12 hours." : "Select an object (click a dot or use the search box above), then search the whole catalogue for its closest passes in the next 12 hours.";
+    updateSel();
+  }
   function pick(cx, cy) {
     const r = cv.getBoundingClientRect(), x = cx - r.left, y = cy - r.top;
-    let best = -1, bd = 14;
-    for (const d of drawn) { const dd = Math.hypot(d.x - x, d.y - y); if (dd < bd) { bd = dd; best = d.i; } }
-    selected = best; pair = null; trail = null; $("pcbox").hidden = true; updateSel();
+    let best = -1, bd = 12;
+    for (let i = 0; i < N; i++) {
+      if (!VIS[i]) continue;
+      const dd = Math.hypot(SX[i] - x, SY[i] - y) + (VIS[i] === 2 ? 3 : 0);   // prefer the near side when two overlap
+      if (dd < bd) { bd = dd; best = i; }
+    }
+    select(best);
   }
   $("speeds").addEventListener("click", (e) => {
     const b = e.target.closest("button[data-s]"); if (!b) return;
@@ -204,71 +274,72 @@
     show[b.dataset.c] = !show[b.dataset.c]; b.classList.toggle("on", show[b.dataset.c]);
   });
 
-  // ---------- close approaches
-  function findPairs() {
-    const t0 = simT, step = 30000, N = Math.floor(12 * 3600000 / step), n = objs.length;
-    const store = new Float32Array(N * n * 3).fill(NaN);
-    for (let k = 0; k < N; k++) {
-      const d = new Date(t0 + k * step);
-      for (let i = 0; i < n; i++) {
-        const p = sat.propagate(objs[i].rec, d);
-        if (p && p.position && typeof p.position.x === "number") { const o = (k * n + i) * 3; store[o] = p.position.x; store[o + 1] = p.position.y; store[o + 2] = p.position.z; }
-      }
+  // ---------- find an object by name or NORAD id
+  $("q").addEventListener("input", () => {
+    const q = $("q").value.trim().toUpperCase(), ol = $("qres"); ol.textContent = "";
+    if (q.length < 2) return;
+    const hits = [], num = /^\d+$/.test(q);
+    for (let i = 0; i < N && hits.length < 8; i++) if (num ? String(nid[i]).startsWith(q) : name[i].toUpperCase().includes(q)) hits.push(i);
+    for (const i of hits) {
+      const li = document.createElement("li"), b = document.createElement("button"), s = document.createElement("small");
+      b.type = "button"; b.textContent = name[i]; s.textContent = "NORAD " + nid[i] + " | " + (NAMES[clsOf[i]] || clsOf[i]);
+      b.append(s);
+      b.addEventListener("click", () => { if (!show[clsOf[i]]) { show[clsOf[i]] = true; const t = document.querySelector('#show button[data-c="' + clsOf[i] + '"]'); if (t) t.classList.add("on"); } select(i); centerOn(i); ol.textContent = ""; $("q").value = ""; });
+      li.append(b); ol.append(li);
     }
-    const cand = [];
-    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
-      if (objs[i].cls === objs[j].cls) continue;
-      let best = Infinity, bk = -1;
-      for (let k = 0; k < N; k++) {
-        const a = (k * n + i) * 3, b = (k * n + j) * 3;
-        const dx = store[a] - store[b], dy = store[a + 1] - store[b + 1], dz = store[a + 2] - store[b + 2];
-        const d2 = dx * dx + dy * dy + dz * dz;
-        if (d2 < best) { best = d2; bk = k; }
-      }
-      if (bk >= 0 && best < 400 * 400) cand.push({ i, j, d: Math.sqrt(best), k: bk });
-    }
-    cand.sort((a, b) => a.d - b.d);
-    const out = [];
-    for (const c of cand.slice(0, 60)) {
-      let lo = t0 + Math.max(0, c.k - 1) * step, hi = t0 + Math.min(N - 1, c.k + 1) * step;
-      const f = (t) => { const d = new Date(t), a = sat.propagate(objs[c.i].rec, d), b = sat.propagate(objs[c.j].rec, d); if (!a.position || !b.position) return Infinity; return Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y, a.position.z - b.position.z); };
-      for (let it = 0; it < 40; it++) { const m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3; if (f(m1) < f(m2)) hi = m2; else lo = m1; }
-      const t = (lo + hi) / 2, d = new Date(t), a = sat.propagate(objs[c.i].rec, d), b = sat.propagate(objs[c.j].rec, d);
-      if (!a.position || !b.position) continue;
-      const dist = Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y, a.position.z - b.position.z);
-      const vrel = Math.hypot(a.velocity.x - b.velocity.x, a.velocity.y - b.velocity.y, a.velocity.z - b.velocity.z);
-      out.push({ i: c.i, j: c.j, tca: t, d: dist, vrel });
-    }
-    out.sort((a, b) => a.d - b.d);
-    return out.slice(0, 8);
-  }
-  $("find").addEventListener("click", () => {
-    if (!objs.length) return;
-    $("hits").textContent = ""; $("hits-cap").textContent = "Searching 12 hours ahead...";
-    setTimeout(() => {
-      const res = findPairs(), ol = $("hits"); ol.textContent = "";
-      if (!res.length) { $("hits-cap").textContent = "No passes closer than 400 km among these objects in the next 12 hours."; return; }
-      for (const r of res) {
-        const li = document.createElement("li"), b = document.createElement("button"), s = document.createElement("small");
-        b.type = "button"; b.textContent = objs[r.i].name + "  x  " + objs[r.j].name;
-        const mins = Math.round((r.tca - simT) / 60000);
-        s.textContent = r.d.toFixed(1) + " km apart, " + r.vrel.toFixed(1) + " km/s, in " + Math.floor(mins / 60) + " h " + (mins % 60) + " m";
-        b.append(s); b.addEventListener("click", () => choose(r)); li.append(b); ol.append(li);
-      }
-      $("hits-cap").textContent = "Closest passes among the " + objs.length + " objects shown, found at the time you pressed the button. Public element sets have errors of kilometres, so the distances are not precise.";
-    }, 30);
+    if (!hits.length) { const li = document.createElement("li"); li.className = "cap"; li.textContent = "No match."; ol.append(li); }
   });
-  let chosen = null;
+
+  // ---------- close approaches: the selected object against the whole catalogue, in a worker
+  let worker = null, workerReady = false, token = 0;
+  function startWorker(raw) {
+    try { worker = new Worker("worker.js" + (VER ? "?" + VER : "")); } catch (e) { worker = null; $("hits-cap").textContent = "This browser cannot run the search (no Web Worker support)."; return; }
+    worker.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === "ready") { workerReady = true; $("find").disabled = selected < 0; }
+      else if (m.type === "progress" && m.token === token) $("prog-bar").style.width = Math.round(m.p * 100) + "%";
+      else if (m.type === "result" && m.token === token) showResults(m);
+      else if (m.type === "error" && m.token === token) { $("prog").hidden = true; $("find").disabled = false; $("hits-cap").textContent = m.message; }
+    };
+    worker.onerror = () => { $("prog").hidden = true; $("hits-cap").textContent = "The search worker failed to start. Reload the page."; };
+    worker.postMessage({ type: "init", objects: raw });
+  }
+  let idIndex = null;
+  function idToIndex(id) { if (!idIndex) { idIndex = new Map(); for (let i = 0; i < N; i++) idIndex.set(nid[i], i); } return idIndex.get(id); }
+  $("find").addEventListener("click", () => {
+    if (selected < 0 || !workerReady) return;
+    token++; $("hits").textContent = ""; $("pcbox").hidden = true; pair = null;
+    $("prog").hidden = false; $("prog-bar").style.width = "0%"; $("find").disabled = true;
+    $("hits-cap").textContent = "Searching " + N.toLocaleString("en-US") + " objects, 12 hours ahead...";
+    worker.postMessage({ type: "search", token, targetId: nid[selected], t0: simT, hours: 12 });
+  });
+  function showResults(m) {
+    $("prog").hidden = true; $("find").disabled = false;
+    const ol = $("hits"); ol.textContent = "";
+    const tgt = selected, t0 = simT;
+    const st = m.stats, note = " " + st.considered.toLocaleString("en-US") + " of " + st.objects.toLocaleString("en-US") + " objects share an altitude band with " + name[tgt] + " and were scanned" +
+      (st.comoving ? "; " + st.comoving + " very close, slowly moving neighbours (relative speed under 0.3 km/s, for example the same Starlink train) are not listed" : "") + ".";
+    if (!m.passes.length) { $("hits-cap").textContent = "No pass closer than 200 km in the next 12 hours." + note; return; }
+    for (const r of m.passes) {
+      const j = idToIndex(r.id); if (j === undefined) continue;
+      const li = document.createElement("li"), b = document.createElement("button"), s = document.createElement("small");
+      b.type = "button"; b.textContent = name[j];
+      const mins = Math.round((r.tca - t0) / 60000);
+      s.textContent = r.d.toFixed(1) + " km apart, " + r.vrel.toFixed(1) + " km/s, in " + Math.floor(mins / 60) + " h " + (mins % 60) + " m | " + (NAMES[clsOf[j]] || clsOf[j]);
+      b.append(s); b.addEventListener("click", () => choose({ i: tgt, j, tca: r.tca, d: r.d, vrel: r.vrel })); li.append(b); ol.append(li);
+    }
+    $("hits-cap").textContent = "Closest passes for " + name[tgt] + ", found at the time you pressed the button. Public element sets have errors of kilometres, so the distances are not precise." + note;
+  }
   function choose(r) {
     chosen = r; pair = r; selected = r.i; trail = null; simT = r.tca - 120000; speed = 1; lastFrame = performance.now();
     document.querySelectorAll("#speeds button[data-s]").forEach((x) => x.classList.toggle("on", x.dataset.s === "1"));
-    $("pcbox").hidden = false; pcUpdate();
+    $("pcbox").hidden = false; pcUpdate(); centerOn(r.i);
   }
   function pcUpdate() {
     if (!chosen) return;
     const sg = +$("sg").value, hr = +$("hr").value; $("sg-o").textContent = sg.toFixed(1) + " km"; $("hr-o").textContent = hr.toFixed(1) + " m";
     const sc = sg * Math.SQRT2, p = C.pc(chosen.d, sc, sc, 0, hr / 1000);
-    $("pc").textContent = p < 1e-15 ? "effectively 0" : "Pc " + p.toExponential(2) + "  (about 1 in " + Math.round(1 / p).toLocaleString("en-US") + ")";
+    $("pc").textContent = p < 1e-15 ? "effectively 0" : "Pc " + p.toExponential(2) + " (about 1 in " + Math.round(1 / p).toLocaleString("en-US") + ")";
     $("pc-cap").textContent = "Illustration. Uses your assumed uncertainty at a distance of " + chosen.d.toFixed(1) + " km and " + chosen.vrel.toFixed(1) + " km/s, not a measured covariance. The real project estimates uncertainty from data and has not validated this probability.";
   }
   $("sg").addEventListener("input", pcUpdate); $("hr").addEventListener("input", pcUpdate);

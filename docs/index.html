@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live satellite tracker</title>
-<meta name="description" content="A 3D globe of real satellites and debris, moving live from public orbital element sets refreshed every few hours, with a close-approach finder and a collision-probability illustration.">
+<meta name="description" content="A 3D globe of every active satellite in the public catalogue, moving live from orbital element sets refreshed every few hours, with a close-approach search against the whole catalogue and a collision-probability illustration.">
 <link rel="icon" href="data:,">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -54,6 +54,10 @@ ol.hits small{display:block;color:var(--mute);font:400 12px var(--mono)}
 .ctl output{font:500 13px var(--mono);color:var(--amber)}
 input[type=range]{width:100%;accent-color:var(--amber);margin:0}
 .big{font:700 28px/1.1 var(--disp);color:var(--amber)}
+input[type=search]{width:100%;font:400 14px var(--body);color:var(--ink);background:#0b1326;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+input[type=search]::placeholder{color:var(--mute)}
+button:disabled{opacity:.45;cursor:not-allowed}button:disabled:hover{border-color:var(--line)}
+.prog{height:4px;background:var(--line);border-radius:2px;margin-top:8px;overflow:hidden}.prog>i{display:block;height:100%;width:0;background:var(--amber)}
 </style>
 <div class="wrap">
   <header class="top">
@@ -68,6 +72,7 @@ input[type=range]{width:100%;accent-color:var(--amber);margin:0}
       <canvas id="globe" aria-label="3D globe with satellites. Drag to rotate, scroll to zoom, click an object to select it."></canvas>
       <div class="legend">
         <span><i style="background:#59d2e8"></i>Starlink</span>
+        <span><i style="background:#b7a6ff"></i>Other active satellites</span>
         <span><i style="background:#6fd49a"></i>Stations</span>
         <span><i style="background:#ff6f6f"></i>Debris</span>
         <span><i style="background:#ffb454"></i>Selected</span>
@@ -88,9 +93,16 @@ input[type=range]{width:100%;accent-color:var(--amber);margin:0}
         </div>
         <div class="row" style="margin-top:8px" id="show">
           <button type="button" data-c="starlink" class="on">Starlink</button>
+          <button type="button" data-c="active" class="on">Other active</button>
           <button type="button" data-c="station" class="on">Stations</button>
           <button type="button" data-c="debris" class="on">Debris</button>
         </div>
+      </section>
+
+      <section class="card" aria-label="Find an object">
+        <h2>Find an object</h2>
+        <input id="q" type="search" placeholder="Name or NORAD id, for example ISS or 25544" autocomplete="off" spellcheck="false" aria-label="Search objects by name or NORAD id">
+        <ol class="hits" id="qres"></ol>
       </section>
 
       <section class="card" aria-label="Selected object">
@@ -100,9 +112,10 @@ input[type=range]{width:100%;accent-color:var(--amber);margin:0}
 
       <section class="card" aria-label="Close approaches">
         <h2>Closest passes, next 12 hours</h2>
-        <div class="row"><button type="button" id="find">Find close approaches</button></div>
+        <div class="row"><button type="button" id="find" disabled>Search all objects for the selected one</button></div>
+        <div class="prog" id="prog" hidden><i id="prog-bar"></i></div>
         <ol class="hits" id="hits"></ol>
-        <p class="cap" id="hits-cap">Searches only the objects shown here. Public element sets have errors of kilometres, so a pass at 10 or 50 km is far less meaningful than the number looks.</p>
+        <p class="cap" id="hits-cap">Select an object (click a dot or use the search box above), then search the whole catalogue for its closest passes in the next 12 hours. Public element sets have errors of kilometres, so a pass at 10 or 50 km is far less meaningful than the number looks.</p>
         <div id="pcbox" hidden>
           <div class="ctl"><label for="sg">Assumed position uncertainty, each object <output id="sg-o"></output></label><input id="sg" type="range" min="0.3" max="20" step="0.1" value="2"></div>
           <div class="ctl"><label for="hr">Combined hard-body radius <output id="hr-o"></output></label><input id="hr" type="range" min="1" max="30" step="0.5" value="10"></div>

@@ -4,19 +4,24 @@
 Used by tools/fetch_live.py before it writes the file, and by the workflow on its own to check a
 copy downloaded from the live site. Exit code 0 = fine, 1 = problems (printed).
 
-Run:  python tools/check_data.py docs/data/sats.json [--max-age-h 12]
+Run:  python tools/check_data.py docs/data/sats.json [--max-age-h 12] [--previous old_sats.json]
 
-The thresholds below match the current group list in fetch_live.py (about 260 objects). When the
-groups change (step 4, all active satellites), change them here too.
+The thresholds below match the current group list in fetch_live.py: the whole CelesTrak active
+catalogue (about 13,000 objects, of which most are Starlink), stations, and a debris sample.
+They are floors, far below today's numbers, so that a half-empty answer from CelesTrak is
+refused while normal growth and decay never trip them. With --previous, a drop of more than
+MAX_DROP against the file that is currently live is refused too.
 """
 import argparse, json, sys
 from datetime import datetime, timezone
 
-MIN_TOTAL = 200
-MIN_BY_CLASS = {"starlink": 100, "debris": 40, "station": 5}
+MIN_TOTAL = 8000
+MIN_BY_CLASS = {"starlink": 4000, "active": 2000, "debris": 40, "station": 5}
+MAX_DROP = 0.15          # versus the file that is live now (a real catalogue never shrinks that fast)
 MAX_EPOCH_AGE_D = 10.0   # an element set older than this is dropped (probably decayed or lost)
 REQUIRED = ("OBJECT_NAME", "EPOCH", "MEAN_MOTION", "ECCENTRICITY", "INCLINATION", "RA_OF_ASC_NODE",
-            "ARG_OF_PERICENTER", "MEAN_ANOMALY", "BSTAR", "NORAD_CAT_ID", "cls")
+            "ARG_OF_PERICENTER", "MEAN_ANOMALY", "BSTAR", "MEAN_MOTION_DOT", "MEAN_MOTION_DDOT",
+            "NORAD_CAT_ID", "cls")
 
 
 def parse_epoch(s):
@@ -27,6 +32,28 @@ def parse_epoch(s):
 
 def epoch_age_days(obj, now):
     return (now - parse_epoch(obj["EPOCH"])).total_seconds() / 86400.0
+
+
+def class_counts(doc):
+    c = {}
+    for o in doc.get("objects", []):
+        c[o.get("cls")] = c.get(o.get("cls"), 0) + 1
+    return c
+
+
+def compare_previous(doc, prev, max_drop=MAX_DROP):
+    """Problems if the new file is much smaller than the one currently live."""
+    bad = []
+    if not isinstance(prev, dict) or not isinstance(prev.get("objects"), list):
+        return bad                      # nothing usable to compare with
+    new_c, old_c = class_counts(doc), class_counts(prev)
+    old_n, new_n = len(prev["objects"]), len(doc.get("objects", []))
+    if old_n >= 1000 and new_n < old_n * (1 - max_drop):
+        bad.append(f"total fell from {old_n} to {new_n} (more than {max_drop:.0%})")
+    for cls, old in old_c.items():
+        if old >= 1000 and new_c.get(cls, 0) < old * (1 - max_drop):
+            bad.append(f"class {cls} fell from {old} to {new_c.get(cls, 0)} (more than {max_drop:.0%})")
+    return bad
 
 
 def check(doc, now=None, max_age_h=None):
@@ -77,17 +104,25 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("path")
     ap.add_argument("--max-age-h", type=float, default=None)
+    ap.add_argument("--previous", default=None, help="the file that is live now; refuse a big drop against it")
     a = ap.parse_args()
     with open(a.path) as f:
         doc = json.load(f)
     bad = check(doc, max_age_h=a.max_age_h)
+    if a.previous:
+        try:
+            with open(a.previous) as f:
+                prev = json.load(f)
+            bad += compare_previous(doc, prev)
+        except (OSError, ValueError) as e:   # no usable previous file: skip this check, say so
+            print(f"note: previous file not used ({e})")
     n = len(doc.get("objects", [])) if isinstance(doc, dict) else 0
     if bad:
         print(f"CHECK FAILED for {a.path} ({n} objects):", file=sys.stderr)
         for b in bad:
             print("  -", b, file=sys.stderr)
         sys.exit(1)
-    print(f"check ok: {a.path}, {n} objects, generated {doc['generated_utc']}")
+    print(f"check ok: {a.path}, {n} objects {class_counts(doc)}, generated {doc['generated_utc']}")
 
 
 if __name__ == "__main__":

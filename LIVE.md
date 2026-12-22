@@ -1,14 +1,15 @@
 # Live satellite page
 
-A 3D globe of about 260 real objects (a Starlink sample, stations, debris from well-known breakups), moving live in the browser from public CelesTrak element sets. It also finds the closest passes among the objects shown and gives an illustrative collision probability.
+A 3D globe of every active satellite in the public CelesTrak catalogue (about 13,000: Starlink, other active satellites, stations) plus a sample of debris from well-known breakups, moving live in the browser from public element sets. Select any object (click, or search by name or NORAD id) and the page searches the whole catalogue for its closest passes in the next 12 hours. It also gives an illustrative collision probability.
 
 ## How it works
 
-1. `.github/workflows/live-data.yml` runs every 3 hours. It runs `tools/fetch_live.py`, which makes one request per CelesTrak group (one after another, 6 second pause, stops at the first error), drops element sets older than 10 days, and writes `docs/data/sats.json`.
-2. `tools/check_data.py` checks the file (source, enough objects per class, no duplicates, nothing stale, fresh timestamp). If any check fails, nothing is deployed and the old site stays up.
+1. `.github/workflows/live-data.yml` runs every 3 hours. It runs `tools/fetch_live.py`, which makes 6 CelesTrak requests (stations, the active catalogue, 4 debris groups; one after another, 6 second pause, stops at the first error), drops element sets older than 10 days, classifies Starlink by name, and writes `docs/data/sats.json` (about 5 MB, under 1 MB over the wire once gzipped by Pages).
+2. `tools/check_data.py` checks the file (source, enough objects per class, no duplicates, nothing stale, fresh timestamp) and, on scheduled runs, that it is not more than 15% smaller than the file that is live now. If any check fails, nothing is deployed and the old site stays up.
 3. The workflow deploys the `docs/` folder to GitHub Pages with the official Pages actions. The data file is NOT committed, so the repository history does not grow with every refresh.
 4. A push that changes the page or the workflow redeploys the site using the data file already live. It never calls CelesTrak.
-5. In the browser, `satellite.js` (SGP4, served from `docs/vendor/`) turns the element sets into positions for the current second.
+5. In the browser, `satellite.js` (SGP4, served from `docs/vendor/`) turns the element sets into positions. All objects are propagated at two keyframes (30 s apart, 120 s at high speed) and interpolated every frame; the selected object is always propagated exactly.
+6. The close-approach search runs in a Web Worker (`docs/worker.js`): it skips objects whose altitude band cannot meet the target's, scans the rest every 60 s for 12 hours, refines each local minimum below 500 km by a ternary search, and drops co-moving neighbours (relative speed under 0.3 km/s). About 8 s on a desktop for a Starlink shell target.
 
 CelesTrak publishes new GP data about every 2 hours and asks for one download per update. Every 3 hours stays inside that. Do not shorten the schedule, and do not run the workflow by hand repeatedly (each manual run is one CelesTrak download).
 
@@ -17,14 +18,16 @@ CelesTrak publishes new GP data about every 2 hours and asks for one download pe
 Order matters:
 
 1. Settings, Pages, "Build and deployment", Source: choose "GitHub Actions". (The live site keeps serving until the first deploy.)
-2. Copy these files in, then commit and push: `docs/` (including `docs/vendor/`), `tools/fetch_live.py`, `tools/check_data.py`, `tools/test_live_data.py`, `.github/workflows/live-data.yml`, `LIVE.md`.
+2. Copy these files in, then commit and push: `docs/` (including `docs/worker.js` and `docs/vendor/`), `tools/fetch_live.py`, `tools/check_data.py`, `tools/test_live_data.py`, `.github/workflows/live-data.yml`, `LIVE.md`.
 3. Stop tracking the data file and ignore it: add the line `docs/data/sats.json` to `.gitignore`, then `git rm --cached docs/data/sats.json`.
 4. The push starts a run that reuses the live data and deploys. If it only prints a notice ("No usable data on the live site yet"), open Actions, then "live-data", then "Run workflow" once.
 5. The page is at `https://markgebrane.github.io/conjunction-ranker/`.
 
 ## Tests
 
-`python tools/test_live_data.py` (no network, no pytest) covers the data checks, the stale filter, and that a failed fetch or failed check leaves the old file in place.
+`python tools/test_live_data.py` (no network, no pytest) covers the data checks, the stale filter, Starlink classification, de-duplication, the drop-versus-live check, and that a failed fetch or failed check leaves the old file in place.
+
+The worker was checked against an independent brute-force scan (Python `sgp4`, 10 s grid, every local minimum refined at 0.25 s) on three targets over 13,140 synthetic objects: the closest 5 to 8 passes agree within about 0.3 km, the differences being the scan's own resolution.
 
 ## Things to check after a run
 
@@ -36,8 +39,9 @@ Order matters:
 ## Limits
 
 - Public element sets, not operator data. Fresh ones are typically within a few kilometres; the error grows with age.
-- The object list is a sample (about 260 objects), not the catalogue.
-- The close-approach list only covers the objects shown, and its distances inherit those errors.
+- The satellites are the whole public active catalogue. Debris is still a sample of four breakup clouds; most tracked debris is not shown yet.
+- The close-approach search covers every object on the page and only those, and its distances inherit the errors above. Passes under 200 km are listed; the closest 8 are shown.
+- The catalogue grows over time (new launches). The header shows the current count; a history of daily counts is not stored yet.
 - The probability is an illustration with an assumed uncertainty. It is not validated.
 - CelesTrak's usage policy does not say whether republishing its data is allowed. The page credits CelesTrak. If you want certainty, ask them before promoting the page widely.
 - The page still loads fonts from Google Fonts; it works with system fonts if that is blocked.
