@@ -42,7 +42,7 @@
     SX = new Float32Array(N); SY = new Float32Array(N); VIS = new Uint8Array(N);
     if (!/CelesTrak/i.test(sats.source || "")) fail("Test data, not real positions: " + (sats.source || "unknown source") + ".");
     startWorker(raw);
-    updateScope(); resize(); updateAge(); requestAnimationFrame(frame);
+    updateScope(); showGrowth(); resize(); updateAge(); requestAnimationFrame(frame);
   }
   function updateScope() {
     const s = $("scope"); if (!s) return;       // an older cached copy of the page may lack it
@@ -51,6 +51,21 @@
     s.textContent = N.toLocaleString("en-US") + " objects are shown: " + n("starlink").toLocaleString("en-US") + " Starlink and " +
       n("active").toLocaleString("en-US") + " other active satellites" + (cat ? " (the whole public active catalogue, " + cat.toLocaleString("en-US") + " entries in the latest update)" : "") +
       ", " + n("station") + " stations and a sample of " + n("debris") + " pieces of debris. Most tracked debris is not shown yet.";
+  }
+  // growth.csv: one row per day, written by the daily-snapshot workflow. Optional: the page works without it.
+  function showGrowth() {
+    const el = $("growth"); if (!el) return;
+    fetch("data/growth.csv").then((r) => (r.ok ? r.text() : "")).then((txt) => {
+      const lines = txt.trim().split("\n"); if (lines.length < 2) return;
+      const head = lines[0].split(","), col = head.indexOf("catalogue_rows"), dcol = head.indexOf("date");
+      const rows = lines.slice(1).map((l) => l.split(",")).filter((r) => r[col] && !isNaN(+r[col]));
+      if (!rows.length) return;
+      const last = rows[rows.length - 1], first = rows[0];
+      if (rows.length < 2) { el.textContent = "Daily catalogue history starts " + first[dcol] + "."; return; }
+      const d = +last[col] - +first[col], days = Math.round((Date.parse(last[dcol]) - Date.parse(first[dcol])) / 86400000);
+      el.textContent = "The active catalogue has " + (d >= 0 ? "grown by " : "shrunk by ") + Math.abs(d).toLocaleString("en-US") +
+        " entries in " + days + " day" + (days === 1 ? "" : "s") + " (since " + first[dcol] + ").";
+    }).catch(() => {});
   }
   Promise.all([
     fetch("data/sats.json", { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error("sats " + r.status); return r.json(); }),

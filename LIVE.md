@@ -13,6 +13,12 @@ A 3D globe of every active satellite in the public CelesTrak catalogue (about 13
 
 CelesTrak publishes new GP data about every 2 hours and asks for one download per update. Every 3 hours stays inside that. Do not shorten the schedule, and do not run the workflow by hand repeatedly (each manual run is one CelesTrak download).
 
+## Daily history
+
+`.github/workflows/snapshot.yml` has a second job, `growth`. Once a day (after the TLE snapshot, also if that failed) it downloads the `sats.json` that is live on the site, runs `tools/append_growth.py`, and commits one line to `docs/data/growth.csv`: date, catalogue size (rows CelesTrak returned for the active group), objects shown, count per class, stale sets dropped. It refuses data that is stale (over 12 hours) or fails the checks, and never writes two rows for the same day. It makes no CelesTrak call. The page reads the file and says how much the catalogue grew since the first row. A push made by the workflow token does not start other workflows, so this commit does not redeploy; the next scheduled live-data run publishes it (within 3 hours).
+
+`python tools/test_growth.py` tests it.
+
 ## Set up (once)
 
 Order matters:
