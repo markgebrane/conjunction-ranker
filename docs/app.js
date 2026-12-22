@@ -29,7 +29,8 @@
   function updateScope() {
     const n = { starlink: 0, station: 0, debris: 0 };
     for (const o of objs) if (n[o.cls] !== undefined) n[o.cls]++;
-    $("scope").textContent = objs.length + " objects are shown: a sample of " + n.starlink + " Starlink satellites, " + n.station +
+    const sc = $("scope"); if (!sc) return;
+    sc.textContent = objs.length + " objects are shown: a sample of " + n.starlink + " Starlink satellites, " + n.station +
       " stations and " + n.debris + " pieces of debris from well-known breakups. It is a sample, not the whole catalogue.";
   }
   Promise.all([
