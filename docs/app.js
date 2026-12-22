@@ -318,7 +318,7 @@
     const ol = $("hits"); ol.textContent = "";
     const tgt = selected, t0 = simT;
     const st = m.stats, note = " " + st.considered.toLocaleString("en-US") + " of " + st.objects.toLocaleString("en-US") + " objects share an altitude band with " + name[tgt] + " and were scanned" +
-      (st.comoving ? "; " + st.comoving + " very close, slowly moving neighbours (relative speed under 0.3 km/s, for example the same Starlink train) are not listed" : "") + ".";
+      (st.comoving ? "; " + st.comoving + " object" + (st.comoving > 1 ? "s" : "") + " that stay" + (st.comoving > 1 ? "" : "s") + " within 200 km of it all the time (docked modules, visiting vehicles or the same Starlink train) " + (st.comoving > 1 ? "are" : "is") + " not listed" : "") + ".";
     if (!m.passes.length) { $("hits-cap").textContent = "No pass closer than 200 km in the next 12 hours." + note; return; }
     for (const r of m.passes) {
       const j = idToIndex(r.id); if (j === undefined) continue;
@@ -340,7 +340,7 @@
     const sg = +$("sg").value, hr = +$("hr").value; $("sg-o").textContent = sg.toFixed(1) + " km"; $("hr-o").textContent = hr.toFixed(1) + " m";
     const sc = sg * Math.SQRT2, p = C.pc(chosen.d, sc, sc, 0, hr / 1000);
     $("pc").textContent = p < 1e-15 ? "effectively 0" : "Pc " + p.toExponential(2) + " (about 1 in " + Math.round(1 / p).toLocaleString("en-US") + ")";
-    $("pc-cap").textContent = "Illustration. Uses your assumed uncertainty at a distance of " + chosen.d.toFixed(1) + " km and " + chosen.vrel.toFixed(1) + " km/s, not a measured covariance. The real project estimates uncertainty from data and has not validated this probability.";
+    $("pc-cap").textContent = (chosen.vrel < 1 ? "Slow encounter: the straight-line, short-encounter assumption behind this number is poor at this speed. " : "") + "Illustration. Uses your assumed uncertainty at a distance of " + chosen.d.toFixed(1) + " km and " + chosen.vrel.toFixed(1) + " km/s, not a measured covariance. The real project estimates uncertainty from data and has not validated this probability.";
   }
   $("sg").addEventListener("input", pcUpdate); $("hr").addEventListener("input", pcUpdate);
   $("sg-o").textContent = "2.0 km"; $("hr-o").textContent = "10.0 m";

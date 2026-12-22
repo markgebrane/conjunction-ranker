@@ -9,8 +9,11 @@
       the nearest sample as at most sqrt(d^2 + (15.5 * STEP_S / 2)^2); with STEP_S = 60 that is
       465 km extra, so GRID_KM = 500 keeps every pass closer than about 180 km.
    3. Refine each local minimum below GRID_KM by a ternary search on the distance (SGP4 again).
-   4. Passes with relative speed below MIN_VREL_KMS are co-moving objects (same train or
-      formation), not conjunctions; they are counted, not listed.
+   4. An object is "moving together" with the target (docked module, visiting vehicle, same
+      Starlink train, formation flyer) when its relative speed at the pass is below MIN_VREL_KMS
+      AND it stays within REPORT_KM of the target for at least half of the window. Those are
+      counted (as distinct objects), not listed. A slow pass that is not like that (a crossing
+      between nearly co-planar orbits) stays in the list.
    Results are only as good as public element sets (kilometres). */
 "use strict";
 importScripts("vendor/satellite.min.js" + self.location.search);
@@ -55,7 +58,7 @@ async function search(m) {
   }
   const lim2 = GRID_KM * GRID_KM, d = new Float64Array(n);
   const best = new Map();            // id -> best pass for that object
-  let considered = 0, comoving = 0;
+  let considered = 0; const comoving = new Set();
   const dist = (i, t) => {
     const a = pos(k, t), b = pos(i, t);
     return a && b ? Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y, a.position.z - b.position.z) : Infinity;
@@ -79,6 +82,8 @@ async function search(m) {
       d[s] = d2; if (d2 < lim2) anyNear = true;
     }
     if (!anyNear) continue;
+    let within = 0; const rep2 = REPORT_KM * REPORT_KM;
+    for (let s = 0; s < n; s++) if (d[s] < rep2) within++;
     for (let s = 0; s < n; s++) {
       if (!(d[s] < lim2)) continue;
       if (s > 0 && d[s - 1] < d[s]) continue;           // not a local minimum
@@ -93,13 +98,13 @@ async function search(m) {
       const dd = Math.hypot(a.position.x - b.position.x, a.position.y - b.position.y, a.position.z - b.position.z);
       if (dd > REPORT_KM) continue;
       const vrel = Math.hypot(a.velocity.x - b.velocity.x, a.velocity.y - b.velocity.y, a.velocity.z - b.velocity.z);
-      if (vrel < MIN_VREL_KMS) { comoving++; continue; }
+      if (vrel < MIN_VREL_KMS && within >= n / 2) { comoving.add(ids[i]); continue; }
       const old = best.get(ids[i]);
       if (!old || dd < old.d) best.set(ids[i], { id: ids[i], tca: t, d: dd, vrel });
     }
   }
   const passes = [...best.values()].sort((a, b) => a.d - b.d).slice(0, 8);
-  postMessage({ type: "result", token: m.token, passes, stats: { objects: total, considered, comoving, found: best.size } });
+  postMessage({ type: "result", token: m.token, passes, stats: { objects: total, considered, comoving: comoving.size, found: best.size } });
 }
 
 onmessage = (e) => {
