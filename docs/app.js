@@ -42,6 +42,7 @@
     SX = new Float32Array(N); SY = new Float32Array(N); VIS = new Uint8Array(N);
     if (!/CelesTrak/i.test(sats.source || "")) fail("Test data, not real positions: " + (sats.source || "unknown source") + ".");
     startWorker(raw);
+    loadPasses();
     updateScope(); showGrowth(); resize(); updateAge(); requestAnimationFrame(frame);
   }
   function updateScope() {
@@ -264,7 +265,8 @@
   function select(i) {
     selected = i; pair = null; chosen = null; trail = null; $("pcbox").hidden = true; $("hits").textContent = "";
     $("find").disabled = !(i >= 0 && workerReady);
-    $("hits-cap").textContent = i >= 0 ? "Ready. The search checks every object in the catalogue against " + name[i] + " for the next 12 hours." : "Select an object (click a dot or use the search box above), then search the whole catalogue for its closest passes in the next 12 hours.";
+    $("hits-cap").textContent = i >= 0 ? "Ready. The search checks every object in the catalogue against " + name[i] + " for the next 12 hours." : "Select an object (click a dot or use the search box above) to see its closest passes with every other object in the next 24 hours.";
+    if (i >= 0) showPre();
     updateSel();
   }
   function pick(cx, cy) {
@@ -328,14 +330,9 @@
     $("hits-cap").textContent = "Searching " + N.toLocaleString("en-US") + " objects, 12 hours ahead...";
     worker.postMessage({ type: "search", token, targetId: nid[selected], t0: simT, hours: 12 });
   });
-  function showResults(m) {
-    $("prog").hidden = true; $("find").disabled = false;
+  function renderList(tgt, passes, t0) {
     const ol = $("hits"); ol.textContent = "";
-    const tgt = selected, t0 = simT;
-    const st = m.stats, note = " " + st.considered.toLocaleString("en-US") + " of " + st.objects.toLocaleString("en-US") + " objects share an altitude band with " + name[tgt] + " and were scanned" +
-      (st.comoving ? "; " + st.comoving + " object" + (st.comoving > 1 ? "s" : "") + " that stay" + (st.comoving > 1 ? "" : "s") + " within 200 km of it all the time (docked modules, visiting vehicles or the same Starlink train) " + (st.comoving > 1 ? "are" : "is") + " not listed" : "") + ".";
-    if (!m.passes.length) { $("hits-cap").textContent = "No pass closer than 200 km in the next 12 hours." + note; return; }
-    for (const r of m.passes) {
+    for (const r of passes) {
       const j = idToIndex(r.id); if (j === undefined) continue;
       const li = document.createElement("li"), b = document.createElement("button"), s = document.createElement("small");
       b.type = "button"; b.textContent = name[j];
@@ -343,7 +340,36 @@
       s.textContent = r.d.toFixed(1) + " km apart, " + r.vrel.toFixed(1) + " km/s, in " + Math.floor(mins / 60) + " h " + (mins % 60) + " m | " + (NAMES[clsOf[j]] || clsOf[j]);
       b.append(s); b.addEventListener("click", () => choose({ i: tgt, j, tca: r.tca, d: r.d, vrel: r.vrel })); li.append(b); ol.append(li);
     }
-    $("hits-cap").textContent = "Closest passes for " + name[tgt] + ", found at the time you pressed the button. Public element sets have errors of kilometres, so the distances are not precise." + note;
+  }
+  function showResults(m) {
+    $("prog").hidden = true; $("find").disabled = false;
+    const tgt = selected, t0 = simT;
+    const st = m.stats, note = " " + st.considered.toLocaleString("en-US") + " of " + st.objects.toLocaleString("en-US") + " objects share an altitude band with " + name[tgt] + " and were scanned" +
+      (st.comoving ? "; " + st.comoving + " object" + (st.comoving > 1 ? "s" : "") + " that stay" + (st.comoving > 1 ? "" : "s") + " within 200 km of it all the time (docked modules, visiting vehicles or the same Starlink train) " + (st.comoving > 1 ? "are" : "is") + " not listed" : "") + ".";
+    if (!m.passes.length) { $("hits").textContent = ""; $("hits-cap").textContent = "No pass closer than 200 km in the next 12 hours." + note; return; }
+    renderList(tgt, m.passes, t0);
+    $("hits-cap").textContent = "Fresh search for " + name[tgt] + ": closest passes in the next 12 hours, up to 200 km, found at the time you pressed the button. Public element sets have errors of kilometres, so the distances are not precise." + note;
+  }
+  // ---------- precomputed passes (data/passes.json, built by tools/build_passes.py every few hours)
+  let PASS = null;
+  function loadPasses() {
+    fetch("data/passes.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).then((j) => {
+      if (!j || typeof j.p !== "object" || !j.p || !j.t0_utc || !(j.window_h > 0) || !(j.max_miss_km > 0)) return;
+      j._t0 = Date.parse(j.t0_utc); j._end = j._t0 + j.window_h * 3600000;
+      if (!(j._t0 > 0) || Date.now() > j._end) return;           // too old to be useful: fall back to the live search
+      PASS = j; if (selected >= 0) showPre();
+    }).catch(() => {});
+  }
+  function showPre() {
+    if (!PASS || selected < 0) return;
+    const tgt = selected, t0 = simT, id = String(nid[tgt]);
+    const rows = (PASS.p[id] || []).filter((r) => r[1] * 1000 >= t0 - 60000).map((r) => ({ id: r[0], tca: r[1] * 1000, d: r[2], vrel: r[3] }));
+    const ageH = Math.max(0, (Date.now() - Date.parse(PASS.generated_utc)) / 3600000);
+    const until = new Date(PASS._end).toISOString().slice(11, 16) + " UTC";
+    const co = PASS.co && PASS.co[id] ? " " + PASS.co[id] + " object" + (PASS.co[id] > 1 ? "s" : "") + " that move" + (PASS.co[id] > 1 ? "" : "s") + " together with it (docked modules, visiting vehicles, a Starlink train, neighbours in the geostationary belt) " + (PASS.co[id] > 1 ? "are" : "is") + " not listed." : "";
+    const how = "Every object was compared with every other one, using public element sets (errors of kilometres, so distances are not precise). Computed " + (ageH < 1 ? "less than an hour" : Math.round(ageH) + " h") + " ago, covers until " + until + ", lists passes under " + PASS.max_miss_km + " km.";
+    renderList(tgt, rows, t0);
+    $("hits-cap").textContent = (rows.length ? "Closest passes for " + name[tgt] + " (closest first). " : "No pass under " + PASS.max_miss_km + " km for " + name[tgt] + " in this window. That does not mean it is safe: wider passes and objects missing from the data are not covered. ") + how + co + " The button runs a fresh 12 hour search up to 200 km.";
   }
   function choose(r) {
     chosen = r; pair = r; selected = r.i; trail = null; simT = r.tca - 120000; speed = 1; lastFrame = performance.now();

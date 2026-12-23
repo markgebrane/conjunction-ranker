@@ -7,6 +7,9 @@ name: live-data
 #    check it, deploy the site.
 #  - push that changes the page or this workflow: do NOT call CelesTrak again. Reuse the data
 #    file from the site that is already live, check it, deploy the site.
+#  - after a fresh fetch, tools/build_passes.py precomputes the closest passes for every object
+#    (no CelesTrak call, about 3 minutes). If it fails, the last good passes file is kept and the
+#    site is still deployed; the page falls back to its in-browser search when there is none.
 # If a check fails the site is not touched and the old deployment stays up.
 
 on:
@@ -19,6 +22,7 @@ on:
       - "docs/**"
       - "tools/fetch_live.py"
       - "tools/check_data.py"
+      - "tools/build_passes.py"
       - ".github/workflows/live-data.yml"
 
 permissions:
@@ -33,7 +37,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     outputs:
       deploy: ${{ steps.mode.outputs.deploy }}
     steps:
@@ -74,6 +78,28 @@ jobs:
               python tools/check_data.py docs/data/sats.json --max-age-h 1
             fi
             echo "deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Precompute close approaches (fresh fetch) or reuse the live file (page-only push)
+        if: steps.mode.outputs.deploy == 'true'
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          url="https://${owner}.github.io/${repo}/data/passes.json"
+          if [ "$EVENT" = "push" ]; then
+            curl -fsSL --max-time 30 -o docs/data/passes.json "$url" || rm -f docs/data/passes.json
+          else
+            curl -fsSL --max-time 30 -o "$RUNNER_TEMP/previous_passes.json" "$url" || rm -f "$RUNNER_TEMP/previous_passes.json"
+            pip install --quiet numpy scipy sgp4
+            if python tools/build_passes.py docs/data/sats.json --out docs/data/passes.json --previous "$RUNNER_TEMP/previous_passes.json"; then
+              echo "passes file built"
+            else
+              echo "::warning::Could not build the passes file. Keeping the last good one if there is one."
+              rm -f docs/data/passes.json
+              if [ -f "$RUNNER_TEMP/previous_passes.json" ]; then cp "$RUNNER_TEMP/previous_passes.json" docs/data/passes.json; fi
+            fi
           fi
 
       - name: Stamp the build id into the page

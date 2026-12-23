@@ -111,11 +111,11 @@ button:disabled{opacity:.45;cursor:not-allowed}button:disabled:hover{border-colo
       </section>
 
       <section class="card" aria-label="Close approaches">
-        <h2>Closest passes, next 12 hours</h2>
-        <div class="row"><button type="button" id="find" disabled>Search all objects for the selected one</button></div>
+        <h2>Closest passes</h2>
+        <div class="row"><button type="button" id="find" disabled>Run a fresh 12 hour search (up to 200 km)</button></div>
         <div class="prog" id="prog" hidden><i id="prog-bar"></i></div>
         <ol class="hits" id="hits"></ol>
-        <p class="cap" id="hits-cap">Select an object (click a dot or use the search box above), then search the whole catalogue for its closest passes in the next 12 hours. Public element sets have errors of kilometres, so a pass at 10 or 50 km is far less meaningful than the number looks.</p>
+        <p class="cap" id="hits-cap">Select an object (click a dot or use the search box above) to see its closest passes with every other object in the next 24 hours, computed a few hours ago. Public element sets have errors of kilometres, so a pass at 1 or 5 km is far less meaningful than the number looks.</p>
         <div id="pcbox" hidden>
           <div class="ctl"><label for="sg">Assumed position uncertainty, each object <output id="sg-o"></output></label><input id="sg" type="range" min="0.3" max="20" step="0.1" value="2"></div>
           <div class="ctl"><label for="hr">Combined hard-body radius <output id="hr-o"></output></label><input id="hr" type="range" min="1" max="30" step="0.5" value="10"></div>

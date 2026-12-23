@@ -12,6 +12,18 @@ A 3D globe of every active satellite in the public CelesTrak catalogue (about 17
 6. The close-approach search runs in a Web Worker (`docs/worker.js`): it skips objects whose altitude band cannot meet the target's, scans the rest every 60 s for 12 hours, refines each local minimum below 500 km by a ternary search, and drops co-moving neighbours (relative speed under 0.3 km/s). The altitude filter uses a 250 km margin, which is exact for the 200 km that is reported. With about 27,000 objects a search took 11 to 12 s in a headless Chrome test on a shared 2-core machine; a desktop should be faster.
 
 CelesTrak publishes new GP data about every 2 hours and asks for one download per update. Every 3 hours stays inside that. Do not shorten the schedule, and do not run the workflow by hand repeatedly (each manual run is one CelesTrak download).
+7. After every fresh fetch, `tools/build_passes.py` precomputes the closest passes for every object (see "Precomputed passes" below) and writes `docs/data/passes.json`. It makes no CelesTrak call. If it fails, the last good file is kept and the site is still deployed.
+
+## Precomputed passes
+
+`tools/build_passes.py` reads `sats.json`, propagates all objects over the next 24 hours every 20 s with SGP4, and compares every pair (not just one object against the rest). At each step a KD-tree finds all pairs within about 200 km, which is wide enough that a pass under 8 km cannot be missed at relative speeds up to 20 km/s. The straight-line relative motion around each sample gives a candidate time of closest approach, and each candidate under 8 km is refined with Newton steps on real SGP4 states. Passes under 5 km are listed (closest 6 per object) with partner, time, miss distance and relative speed.
+
+- Pairs that move together (relative speed under 0.3 km/s and within 200 km for at least half of the window) are counted, not listed. A slow pass that is not like that is not listed either; this differs from the browser search, which does list it.
+- The file is checked before it is used: it must be fresh, cover at least 90% of the objects, contain only well-formed passes inside the window, and not have lost more than 60% of its passes against the file that is live. A refused file keeps the previous one.
+- `tools/test_passes.py` compares the job with an independent brute-force search on 300 dense orbits: all 213 passes found, none extra, miss distance within 0.005 km.
+- The page shows this list the moment an object is selected. The button runs the old in-browser search (12 hours, up to 200 km).
+- Public element sets have errors of kilometres. A pass at 1 km here is a screening result, not a warning, and the page says so. Do not quote a collision probability from it before the probability model is validated.
+- Add `docs/data/passes.json` to `.gitignore`, like `sats.json`. It is not committed.
 
 ## Daily history
 
@@ -32,6 +44,8 @@ Order matters:
 ## Tests
 
 `python tools/test_live_data.py` (no network, no pytest) covers the data checks, the stale filter, Starlink classification, de-duplication, the drop-versus-live check, and that a failed fetch or failed check leaves the old file in place.
+
+`python tools/test_passes.py` (needs numpy, scipy, sgp4) checks the passes job against a brute-force search and checks that bad passes files are refused.
 
 The worker was checked against an independent brute-force scan (Python `sgp4`, 10 s grid, every local minimum refined at 0.25 s) on three targets over 13,140 synthetic objects: the closest 5 to 8 passes agree within about 0.3 km, the differences being the scan's own resolution.
 

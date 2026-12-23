@@ -6,3 +6,5 @@ data/ephem/
 data/history/
 docs/data/sats.json
 results/
+
+docs/data/passes.json
