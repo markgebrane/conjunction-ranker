@@ -8,7 +8,9 @@ Run:  python tools/check_data.py docs/data/sats.json [--max-age-h 12] [--previou
 
 The thresholds below match the current list in fetch_live.py: the whole CelesTrak active
 catalogue (about 17,000 objects, of which most are Starlink), stations, and every object named
-DEB (about 10,000). They are floors, about half of today's numbers, so that a half-empty answer
+DEB (about 10,000). Rocket bodies and analyst objects are optional and have no floor yet (they
+are new, and a floor needs a real count; set one after the first real run). A class listed in
+the file's failed_groups was not fetched this time and is skipped by the floors and the drop check. They are floors, about half of today's numbers, so that a half-empty answer
 from CelesTrak is refused while normal growth and decay never trip them. With --previous, a drop of more than
 MAX_DROP against the file that is currently live is refused too.
 """
@@ -16,7 +18,7 @@ import argparse, json, sys
 from datetime import datetime, timezone
 
 MIN_TOTAL = 12000
-MIN_BY_CLASS = {"starlink": 4000, "active": 2000, "debris": 5000, "station": 5}
+MIN_BY_CLASS = {"starlink": 4000, "active": 2000, "debris": 5000, "station": 5}   # rocket, analyst: none yet
 MAX_DROP = 0.15          # versus the file that is live now (a real catalogue never shrinks that fast)
 MAX_EPOCH_AGE_D = 10.0   # an element set older than this is dropped (probably decayed or lost)
 REQUIRED = ("OBJECT_NAME", "EPOCH", "MEAN_MOTION", "ECCENTRICITY", "INCLINATION", "RA_OF_ASC_NODE",
@@ -47,18 +49,27 @@ def compare_previous(doc, prev, max_drop=MAX_DROP):
     if not isinstance(prev, dict) or not isinstance(prev.get("objects"), list):
         return bad                      # nothing usable to compare with
     new_c, old_c = class_counts(doc), class_counts(prev)
+    skipped = set(doc.get("failed_groups") or [])
     old_n, new_n = len(prev["objects"]), len(doc.get("objects", []))
-    if old_n >= 1000 and new_n < old_n * (1 - max_drop):
+    lost = sum(old_c.get(c, 0) for c in skipped)
+    if old_n - lost >= 1000 and new_n < (old_n - lost) * (1 - max_drop):
         bad.append(f"total fell from {old_n} to {new_n} (more than {max_drop:.0%})")
     for cls, old in old_c.items():
+        if cls in skipped:
+            continue
         if old >= 1000 and new_c.get(cls, 0) < old * (1 - max_drop):
             bad.append(f"class {cls} fell from {old} to {new_c.get(cls, 0)} (more than {max_drop:.0%})")
     return bad
 
 
-def check(doc, now=None, max_age_h=None):
-    """Return a list of problem strings (empty list = data looks fine)."""
+def check(doc, now=None, max_age_h=None, epoch_at_generation=False):
+    """Return a list of problem strings (empty list = data looks fine).
+
+    epoch_at_generation: judge the element-set ages as of the file's generated_utc instead of now.
+    A file that was fine when it was written (an element set 9.9 days old) is a few hours later
+    "older than 10 days" only because time has passed; use this to re-check a stored copy."""
     now = now or datetime.now(timezone.utc)
+    ref = now
     bad = []
     if not isinstance(doc, dict) or not isinstance(doc.get("objects"), list):
         return ["no 'objects' list"]
@@ -73,6 +84,11 @@ def check(doc, now=None, max_age_h=None):
             bad.append(f"data is {age_h:.1f} h old (limit {max_age_h} h)")
     except Exception as e:
         bad.append(f"bad generated_utc: {e}")
+    if epoch_at_generation:
+        try:
+            ref = datetime.strptime(doc["generated_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        except Exception:
+            pass                       # the bad generated_utc is already reported above
     objs = doc["objects"]
     if len(objs) < MIN_TOTAL:
         bad.append(f"only {len(objs)} objects (need {MIN_TOTAL})")
@@ -86,7 +102,7 @@ def check(doc, now=None, max_age_h=None):
             bad.append(f"duplicate NORAD id {o['NORAD_CAT_ID']}")
         ids.add(o["NORAD_CAT_ID"])
         try:
-            if epoch_age_days(o, now) > MAX_EPOCH_AGE_D:
+            if epoch_age_days(o, ref) > MAX_EPOCH_AGE_D:
                 stale += 1
         except Exception:
             malformed += 1
@@ -94,8 +110,9 @@ def check(doc, now=None, max_age_h=None):
         bad.append(f"{malformed} objects with missing fields or a bad epoch")
     if stale:
         bad.append(f"{stale} objects have an element set older than {MAX_EPOCH_AGE_D:g} days")
+    skipped = set(doc.get("failed_groups") or [])
     for cls, need in MIN_BY_CLASS.items():
-        if counts.get(cls, 0) < need:
+        if cls not in skipped and counts.get(cls, 0) < need:
             bad.append(f"class {cls}: {counts.get(cls, 0)} objects (need {need})")
     return bad
 
@@ -104,11 +121,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("path")
     ap.add_argument("--max-age-h", type=float, default=None)
+    ap.add_argument("--epoch-at-generation", action="store_true",
+                    help="judge element-set ages as of the file's own generated_utc (for re-checking a stored copy)")
     ap.add_argument("--previous", default=None, help="the file that is live now; refuse a big drop against it")
     a = ap.parse_args()
     with open(a.path) as f:
         doc = json.load(f)
-    bad = check(doc, max_age_h=a.max_age_h)
+    bad = check(doc, max_age_h=a.max_age_h, epoch_at_generation=a.epoch_at_generation)
     if a.previous:
         try:
             with open(a.previous) as f:

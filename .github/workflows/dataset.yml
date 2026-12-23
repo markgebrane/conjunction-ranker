@@ -40,7 +40,7 @@ jobs:
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           repo="${GITHUB_REPOSITORY#*/}"
           curl -fsSL --retry 3 --retry-delay 20 --max-time 60 -o sats.json "https://${owner}.github.io/${repo}/data/sats.json"
-          python tools/check_data.py sats.json --max-age-h 6
+          python tools/check_data.py sats.json --max-age-h 6 --epoch-at-generation
 
       - name: Fetch the last 11 days of files (to skip element sets already stored)
         run: |

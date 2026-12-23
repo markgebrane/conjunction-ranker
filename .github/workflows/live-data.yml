@@ -58,7 +58,7 @@ jobs:
             url="https://${owner}.github.io/${repo}/data/sats.json"
             mkdir -p docs/data
             if curl -fsSL --max-time 30 -o docs/data/sats.json "$url" \
-               && python tools/check_data.py docs/data/sats.json; then
+               && python tools/check_data.py docs/data/sats.json --epoch-at-generation; then
               echo "deploy=true" >> "$GITHUB_OUTPUT"
             else
               echo "::notice::No usable data on the live site yet. Run this workflow once by hand (Actions, live-data, Run workflow) to fetch and deploy."

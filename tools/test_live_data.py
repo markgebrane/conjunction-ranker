@@ -120,6 +120,17 @@ def test_fetch_drops_stale_and_writes():
     return out
 
 
+def test_recheck_of_a_stored_copy():
+    # an element set 9.9 days old when the file was written is 10.1 days old five hours later
+    d = good_doc(); d["generated_utc"] = (NOW - timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    d["objects"][0]["EPOCH"] = (NOW - timedelta(hours=5) - timedelta(days=9.9)).strftime("%Y-%m-%dT%H:%M:%S.%f")
+    assert any("older than" in b for b in C.check(d, now=NOW))
+    assert C.check(d, now=NOW, epoch_at_generation=True) == []
+    d["objects"][0]["EPOCH"] = (NOW - timedelta(hours=5) - timedelta(days=10.5)).strftime("%Y-%m-%dT%H:%M:%S.%f")
+    assert any("older than" in b for b in C.check(d, now=NOW, epoch_at_generation=True)), "a really stale set must still fail"
+    print("ok a stored copy is re-checked as of its own generation time")
+
+
 def test_previous_comparison():
     new = good_doc(); old = good_doc(n_star=10000, n_active=3500)
     assert C.compare_previous(new, old) == []                       # normal wobble
@@ -157,6 +168,7 @@ def test_failed_check_keeps_old_file():
 if __name__ == "__main__":
     test_good_passes()
     test_each_problem_is_caught()
+    test_recheck_of_a_stored_copy()
     test_previous_comparison()
     test_fetch_drops_stale_and_writes()
     test_failed_check_keeps_old_file()
