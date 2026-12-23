@@ -26,7 +26,7 @@ def obj(i, cls, hours_old=5.0):
 
 def good_doc(n_star=9500, n_active=3400):
     objs = ([obj(i, "starlink") for i in range(n_star)] + [obj(i, "active") for i in range(n_active)]
-            + [obj(i, "debris") for i in range(90)] + [obj(i, "station") for i in range(17)])
+            + [obj(i, "debris") for i in range(6000)] + [obj(i, "station") for i in range(17)])
     return {"generated_utc": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"), "source": "CelesTrak GP (public)", "objects": objs}
 
 
@@ -65,7 +65,12 @@ def fake_rows(group, n, base, hours_old_fn):
     rows = []
     for k in range(n):
         r = {h: "1" for h in F.FIELDS}
-        name = f"STARLINK-{k}" if group == "active" and k % 10 < 7 else f"{group}-{k}"
+        if group == "active" and k % 10 < 7:
+            name = f"STARLINK-{k}"
+        elif group == "debris":
+            name = f"FRAGMENT {k} DEB" if k % 500 else f"DEBUT-{k}"   # every 500th name has DEB but is not debris
+        else:
+            name = f"{group}-{k}"
         r.update(OBJECT_NAME=name, OBJECT_ID="2000-001A", EPOCH=epoch(hours_old_fn(k)), MEAN_MOTION="15.1",
                  ECCENTRICITY="0.001", INCLINATION="53", RA_OF_ASC_NODE="10", ARG_OF_PERICENTER="20", MEAN_ANOMALY="30",
                  NORAD_CAT_ID=str(base + k), BSTAR="0.0001", MEAN_MOTION_DOT="0.00001", MEAN_MOTION_DDOT="0")
@@ -74,8 +79,8 @@ def fake_rows(group, n, base, hours_old_fn):
 
 
 # the station ids (25000..25029) also appear at the start of the active list, as the real ISS does
-SIZES = {"stations": (30, 25000), "active": (13000, 25000), "cosmos-1408-debris": (500, 49000),
-         "iridium-33-debris": (300, 24900), "cosmos-2251-debris": (800, 34000), "fengyun-1c-debris": (2900, 60000)}
+# debris ids start at 101000, so they are six digits, as the newest real objects are
+SIZES = {"stations": (30, 25000), "active": (17000, 25000), "debris": (10300, 101000)}
 
 
 def run_main(get, out, ids="/nonexistent.json"):
@@ -102,7 +107,13 @@ def test_fetch_drops_stale_and_writes():
     assert len(ids) == len(set(ids)), "an object appears twice"
     cls = {o["NORAD_CAT_ID"]: o["cls"] for o in d["objects"]}
     assert all(cls[i] == "station" for i in range(25000, 25030) if i in cls), "stations must stay stations"
-    assert d["counts"] == C.class_counts(d) and d["group_rows"]["active"] == 13000
+    assert d["counts"] == C.class_counts(d) and d["group_rows"]["active"] == 17000
+    deb = [o for o in d["objects"] if o["cls"] == "debris"]
+    assert len(deb) >= 5000 and all(" DEB" in o["OBJECT_NAME"] for o in deb), "only real debris names are kept"
+    assert not any(o["OBJECT_NAME"].startswith("DEBUT") for o in d["objects"]), "a name that merely contains DEB leaked in"
+    assert d["group_rows"]["debris"] == 10300 - len(range(0, 10300, 500)), d["group_rows"]
+    assert any(o["NORAD_CAT_ID"] >= 100000 for o in deb), "six-digit catalogue numbers must survive"
+    assert all(isinstance(o["NORAD_CAT_ID"], int) for o in d["objects"])
     assert set(d["objects"][0]) == set(F.FIELDS) | {"cls"}, "only the needed fields are written"
     print(f"ok fetch writes a checked file: {d['counts']}, dropped {d['stale_dropped']} stale rows, "
           f"{os.path.getsize(out) / 1e6:.1f} MB")

@@ -1,15 +1,15 @@
 # Live satellite page
 
-A 3D globe of every active satellite in the public CelesTrak catalogue (about 13,000: Starlink, other active satellites, stations) plus a sample of debris from well-known breakups, moving live in the browser from public element sets. Select any object (click, or search by name or NORAD id) and the page searches the whole catalogue for its closest passes in the next 12 hours. It also gives an illustrative collision probability.
+A 3D globe of every active satellite in the public CelesTrak catalogue (about 17,000: Starlink, other active satellites, stations) plus every object CelesTrak names as debris (about 10,000), moving live in the browser from public element sets. Select any object (click, or search by name or NORAD id) and the page searches the whole catalogue for its closest passes in the next 12 hours. It also gives an illustrative collision probability.
 
 ## How it works
 
-1. `.github/workflows/live-data.yml` runs every 3 hours. It runs `tools/fetch_live.py`, which makes 6 CelesTrak requests (stations, the active catalogue, 4 debris groups; one after another, 6 second pause, stops at the first error), drops element sets older than 10 days, classifies Starlink by name, and writes `docs/data/sats.json` (about 5 MB, under 1 MB over the wire once gzipped by Pages).
+1. `.github/workflows/live-data.yml` runs every 3 hours. It runs `tools/fetch_live.py`, which makes 3 CelesTrak requests (stations, the active catalogue, and a search for objects with DEB in the name; one after another, 6 second pause, stops at the first error), drops element sets older than 10 days, classifies Starlink by name, and writes `docs/data/sats.json` (about 10 MB, about 1.6 MB over the wire once gzipped by Pages).
 2. `tools/check_data.py` checks the file (source, enough objects per class, no duplicates, nothing stale, fresh timestamp) and, on scheduled runs, that it is not more than 15% smaller than the file that is live now. If any check fails, nothing is deployed and the old site stays up.
 3. The workflow deploys the `docs/` folder to GitHub Pages with the official Pages actions. The data file is NOT committed, so the repository history does not grow with every refresh.
 4. A push that changes the page or the workflow redeploys the site using the data file already live. It never calls CelesTrak.
 5. In the browser, `satellite.js` (SGP4, served from `docs/vendor/`) turns the element sets into positions. All objects are propagated at two keyframes (30 s apart, 120 s at high speed) and interpolated every frame; the selected object is always propagated exactly.
-6. The close-approach search runs in a Web Worker (`docs/worker.js`): it skips objects whose altitude band cannot meet the target's, scans the rest every 60 s for 12 hours, refines each local minimum below 500 km by a ternary search, and drops co-moving neighbours (relative speed under 0.3 km/s). About 8 s on a desktop for a Starlink shell target.
+6. The close-approach search runs in a Web Worker (`docs/worker.js`): it skips objects whose altitude band cannot meet the target's, scans the rest every 60 s for 12 hours, refines each local minimum below 500 km by a ternary search, and drops co-moving neighbours (relative speed under 0.3 km/s). The altitude filter uses a 250 km margin, which is exact for the 200 km that is reported. With about 27,000 objects a search took 11 to 12 s in a headless Chrome test on a shared 2-core machine; a desktop should be faster.
 
 CelesTrak publishes new GP data about every 2 hours and asks for one download per update. Every 3 hours stays inside that. Do not shorten the schedule, and do not run the workflow by hand repeatedly (each manual run is one CelesTrak download).
 
@@ -45,7 +45,7 @@ The worker was checked against an independent brute-force scan (Python `sgp4`, 1
 ## Limits
 
 - Public element sets, not operator data. Fresh ones are typically within a few kilometres; the error grows with age.
-- The satellites are the whole public active catalogue. Debris is still a sample of four breakup clouds; most tracked debris is not shown yet.
+- The satellites are the whole public active catalogue. Debris is every CelesTrak object with DEB in its name (10,326 on 22 December 2026, 10,100 or so after the stale filter). That is not all tracked debris: rocket bodies, unnamed objects and anything CelesTrak does not publish as debris are missing, and so are the many millions of pieces too small to track.
 - The close-approach search covers every object on the page and only those, and its distances inherit the errors above. Passes under 200 km are listed; the closest 8 are shown.
 - The catalogue grows over time (new launches). The header shows the current count; a history of daily counts is not stored yet.
 - The probability is an illustration with an assumed uncertainty. It is not validated.

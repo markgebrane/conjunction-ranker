@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Fetch public GP element sets from CelesTrak for the live page: the whole active catalogue
-(about 13,000 satellites), the space stations, and a sample of debris from four breakups.
+(about 17,000 satellites), the space stations, and every catalogued object whose name contains
+DEB (about 10,000 pieces of debris from breakups and rocket stages).
 
 Writes docs/data/sats.json. Standard library only.
 
 Politeness rules (CelesTrak usage policy): GP data updates about every 2 hours, so this runs
-every 3 hours at most, makes one request per group (6 in all: stations, active, 4 debris
-groups), runs the requests one after another with a pause, sends a User-Agent that names the
-project, asks for gzip, uses CSV, and stops at the first non-200 answer (no retries). On any
-error the existing file is left untouched.
+every 3 hours at most, makes one request per list (3 in all: stations, active, debris by name),
+runs the requests one after another with a pause, sends a User-Agent that names the project,
+asks for gzip, uses CSV, and stops at the first non-200 answer (no retries). On any error the
+existing file is left untouched.
 
 Run:  python tools/fetch_live.py [--out docs/data/sats.json] [--ids asof_ids.json]
 """
@@ -17,7 +18,9 @@ from datetime import datetime, timezone
 
 import check_data  # same folder; python puts tools/ on the path when run as tools/fetch_live.py
 
-BASE = "https://celestrak.org/NORAD/elements/gp.php?GROUP={g}&FORMAT=csv"
+BASE = "https://celestrak.org/NORAD/elements/gp.php?{q}&FORMAT=csv"
+# label -> CelesTrak query. NAME does a partial-name search (CelesTrak documents it with NAME=COSMOS 2251 DEB).
+QUERY = {"stations": "GROUP=stations", "active": "GROUP=active", "debris": "NAME=DEB"}
 UA = "conjunction-ranker-live (student project, github.com/markgebrane/conjunction-ranker)"
 PAUSE_S = 6
 
@@ -27,10 +30,7 @@ PAUSE_S = 6
 GROUPS = [
     ("stations", "station", None),
     ("active", "active", None),
-    ("cosmos-1408-debris", "debris", 30),
-    ("iridium-33-debris", "debris", 30),
-    ("cosmos-2251-debris", "debris", 30),
-    ("fengyun-1c-debris", "debris", 30),
+    ("debris", "debris", None),
 ]
 # Only the fields the page needs (satellite.js json2satrec reads exactly these, plus the name and
 # designator for display). Dropping the rest keeps the file at about 5 MB raw, 1 MB gzipped.
@@ -49,8 +49,13 @@ def classify(row, default):
     return default
 
 
+def is_debris(row):
+    """A NAME=DEB search matches any name containing DEB; keep only real debris names (' DEB')."""
+    return " DEB" in row["OBJECT_NAME"].upper()
+
+
 def get(group):
-    req = urllib.request.Request(BASE.format(g=group), headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
+    req = urllib.request.Request(BASE.format(q=QUERY[group]), headers={"User-Agent": UA, "Accept-Encoding": "gzip"})
     with urllib.request.urlopen(req, timeout=60) as r:
         if r.status != 200:
             raise RuntimeError(f"{group}: HTTP {r.status}")
@@ -118,6 +123,8 @@ def main():
         if i:
             time.sleep(PAUSE_S)
         rows = get(group)
+        if group == "debris":
+            rows = [r for r in rows if is_debris(r)]
         group_rows[group] = len(rows)
         # drop element sets that are too old to show (probably decayed or no longer tracked)
         fresh = [r for r in rows if check_data.epoch_age_days(r, now) <= check_data.MAX_EPOCH_AGE_D]

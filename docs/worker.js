@@ -1,9 +1,11 @@
 /* Close-approach search for one selected object against the whole catalogue.
-   Runs in a Web Worker so the page stays responsive (about 13,000 objects x 12 hours).
+   Runs in a Web Worker so the page stays responsive (about 27,000 objects x 12 hours).
 
    Method:
    1. Radial filter: skip objects whose perigee-apogee range cannot come within MARGIN_KM of the
-      target's range (an orbit that never reaches the target's altitude band cannot meet it).
+      target's range. An object is never closer than the gap between the two radius ranges, and
+      only passes under REPORT_KM (200 km) are reported, so MARGIN_KM = 250 loses nothing; the extra
+      50 km covers the short-period wobble of the element sets.
    2. Coarse scan: target and candidate positions every STEP_S seconds. The fastest head-on
       relative speed in low orbit is about 15.5 km/s, so a true miss distance of d shows up at
       the nearest sample as at most sqrt(d^2 + (15.5 * STEP_S / 2)^2); with STEP_S = 60 that is
@@ -19,7 +21,7 @@
 importScripts("vendor/satellite.min.js" + self.location.search);
 const sat = self.satellite;
 const MU = 398600.8;                 // km^3/s^2, the value satellite.js uses
-const STEP_S = 60, GRID_KM = 500, MARGIN_KM = 500, MIN_VREL_KMS = 0.3, REPORT_KM = 200;
+const STEP_S = 60, GRID_KM = 500, MARGIN_KM = 250, MIN_VREL_KMS = 0.3, REPORT_KM = 200;
 
 let recs = [], ids = [], epMs = [], rpKm = [], raKm = [], index = new Map(), current = 0;
 

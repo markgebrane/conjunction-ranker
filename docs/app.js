@@ -50,7 +50,7 @@
     const cat = meta && meta.group_rows && meta.group_rows.active;
     s.textContent = N.toLocaleString("en-US") + " objects are shown: " + n("starlink").toLocaleString("en-US") + " Starlink and " +
       n("active").toLocaleString("en-US") + " other active satellites" + (cat ? " (the whole public active catalogue, " + cat.toLocaleString("en-US") + " entries in the latest update)" : "") +
-      ", " + n("station") + " stations and a sample of " + n("debris") + " pieces of debris. Most tracked debris is not shown yet.";
+      ", " + n("station") + " stations and " + n("debris").toLocaleString("en-US") + " pieces of debris (every object CelesTrak names as debris). Rocket bodies, defunct satellites and anything too small to track are not shown.";
   }
   // growth.csv: one row per day, written by the daily-snapshot workflow. Optional: the page works without it.
   function showGrowth() {
