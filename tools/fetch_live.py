@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Fetch public GP element sets from CelesTrak for the live page: the whole active catalogue
-(about 17,000 satellites), the space stations, and every catalogued object whose name contains
-DEB (about 10,000 pieces of debris from breakups and rocket stages).
+(about 17,000 satellites), the space stations, every catalogued object whose name contains
+DEB (about 10,000 pieces of debris), every object whose name contains R/B (rocket bodies) and
+CelesTrak's analyst group (tracked objects without an official catalogue number).
 
 Writes docs/data/sats.json. Standard library only.
 
 Politeness rules (CelesTrak usage policy): GP data updates about every 2 hours, so this runs
-every 3 hours at most, makes one request per list (3 in all: stations, active, debris by name),
-runs the requests one after another with a pause, sends a User-Agent that names the project,
-asks for gzip, uses CSV, and stops at the first non-200 answer (no retries). On any error the
-existing file is left untouched.
+every 3 hours at most, makes one request per list (5 in all: stations, active, debris by name,
+rocket bodies by name, analyst), runs the requests one after another with a pause, sends a
+User-Agent that names the project, asks for gzip, uses CSV, and stops at the first non-200 answer
+(no retries). On an error in one of the three core lists the existing file is left untouched. The
+last two lists are optional: if one fails, no further request is made, the file is written without
+the missing class and says so in "failed_groups" (the checks then skip that class for this update).
 
 Run:  python tools/fetch_live.py [--out docs/data/sats.json] [--ids asof_ids.json]
 """
@@ -20,7 +23,8 @@ import check_data  # same folder; python puts tools/ on the path when run as too
 
 BASE = "https://celestrak.org/NORAD/elements/gp.php?{q}&FORMAT=csv"
 # label -> CelesTrak query. NAME does a partial-name search (CelesTrak documents it with NAME=COSMOS 2251 DEB).
-QUERY = {"stations": "GROUP=stations", "active": "GROUP=active", "debris": "NAME=DEB"}
+QUERY = {"stations": "GROUP=stations", "active": "GROUP=active", "debris": "NAME=DEB",
+         "rocket": "NAME=R/B", "analyst": "GROUP=analyst"}
 UA = "conjunction-ranker-live (student project, github.com/markgebrane/conjunction-ranker)"
 PAUSE_S = 6
 
@@ -31,7 +35,10 @@ GROUPS = [
     ("stations", "station", None),
     ("active", "active", None),
     ("debris", "debris", None),
+    ("rocket", "rocket", None),      # optional, see OPTIONAL
+    ("analyst", "analyst", None),    # optional, see OPTIONAL
 ]
+OPTIONAL = {"rocket", "analyst"}
 # Only the fields the page needs (satellite.js json2satrec reads exactly these, plus the name and
 # designator for display). Dropping the rest keeps the file at about 5 MB raw, 1 MB gzipped.
 FIELDS = ["OBJECT_NAME", "OBJECT_ID", "EPOCH", "MEAN_MOTION", "ECCENTRICITY", "INCLINATION",
@@ -52,6 +59,12 @@ def classify(row, default):
 def is_debris(row):
     """A NAME=DEB search matches any name containing DEB; keep only real debris names (' DEB')."""
     return " DEB" in row["OBJECT_NAME"].upper()
+
+
+def is_rocket(row):
+    """A NAME=R/B search matches any name containing R/B; keep rocket bodies, not their debris (' DEB')."""
+    n = row["OBJECT_NAME"].upper()
+    return "R/B" in n and " DEB" not in n
 
 
 def get(group):
@@ -118,13 +131,24 @@ def main():
         print(f"priority ids from {a.ids}: {len(priority)}")
 
     now = datetime.now(timezone.utc)
-    objects, seen, dropped, group_rows = [], set(), 0, {}
+    objects, seen, dropped, group_rows, failed = [], set(), 0, {}, []
     for i, (group, cls, n) in enumerate(GROUPS):
+        if failed:
+            break                      # an optional list failed: make no further request this time
         if i:
             time.sleep(PAUSE_S)
-        rows = get(group)
+        try:
+            rows = get(group)
+        except Exception as e:
+            if group not in OPTIONAL:
+                raise
+            print(f"WARNING: optional list {group} failed ({e}); continuing without it", file=sys.stderr)
+            failed.append(group)
+            continue
         if group == "debris":
             rows = [r for r in rows if is_debris(r)]
+        elif group == "rocket":
+            rows = [r for r in rows if is_rocket(r)]
         group_rows[group] = len(rows)
         # drop element sets that are too old to show (probably decayed or no longer tracked)
         fresh = [r for r in rows if check_data.epoch_age_days(r, now) <= check_data.MAX_EPOCH_AGE_D]
@@ -146,6 +170,7 @@ def main():
         "counts": counts,                 # objects in this file, by class
         "group_rows": group_rows,         # rows CelesTrak returned per group (the catalogue size)
         "stale_dropped": dropped,
+        "failed_groups": failed,          # optional lists that could not be fetched this time
         "objects": objects,
     }
     bad = check_data.check(out, now=now)

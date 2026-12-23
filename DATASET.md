@@ -22,7 +22,7 @@ History starts on the first run. CelesTrak does not offer a bulk history, so not
 | column | meaning |
 |---|---|
 | norad_id | NORAD catalogue number (integer; six digits for the newest objects) |
-| object_name, object_id, cls | name, international designator, class used by the page (starlink, active, station, debris) |
+| object_name, object_id, cls | name, international designator, class used by the page (starlink, active, station, debris, rocket, analyst) |
 | epoch | element-set epoch, UTC |
 | mean_motion, eccentricity, inclination, ra_of_asc_node, arg_of_pericenter, mean_anomaly | the mean elements, in CelesTrak units (revolutions per day, degrees) |
 | bstar, mean_motion_dot, mean_motion_ddot | drag and rate terms as published |
@@ -53,6 +53,7 @@ clean = df[df.qc_flags == ""]
 ## What it is not
 
 - It has no labels. Element sets are not truth. To fit or test an error model you need a reference, for example the next element set for the same object, or an independent ephemeris.
-- It is not complete: it holds what CelesTrak publishes, not the full Space-Track catalogue. Space-Track data is not used here and is not redistributed.
+- It is not complete: it holds the active catalogue, stations, objects named DEB or R/B, and CelesTrak's analyst group. CelesTrak has no group for defunct satellites and no full-catalogue query, and the full Space-Track catalogue is not used.
+- The `analyst` class is tracked objects without an official catalogue number; filter it out if you want only catalogued objects. Space-Track data is not used here and is not redistributed.
 - Public element sets have errors of kilometres. Do not read a miss distance computed from them as a warning.
 - Check CelesTrak's terms before redistributing the files beyond this repository.

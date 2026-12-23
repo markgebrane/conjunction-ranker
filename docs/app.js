@@ -3,10 +3,10 @@
   const sat = window.satellite, C = window.CollisionCore;
   const $ = (id) => document.getElementById(id);
   const RE = 6378.137;
-  const COL = { starlink: "#59d2e8", active: "#b7a6ff", station: "#6fd49a", debris: "#ff6f6f", sel: "#ffb454" };
-  const NAMES = { starlink: "Starlink", active: "Active satellite", station: "Station", debris: "Debris" };
-  const CLS = ["active", "starlink", "debris", "station"];     // also the draw order: stations end up on top
-  const show = { starlink: true, active: true, station: true, debris: true };
+  const COL = { starlink: "#59d2e8", active: "#b7a6ff", station: "#6fd49a", debris: "#ff6f6f", rocket: "#9aa7b8", analyst: "#e58fb8", sel: "#ffb454" };
+  const NAMES = { starlink: "Starlink", active: "Active satellite", station: "Station", debris: "Debris", rocket: "Rocket body", analyst: "Analyst object" };
+  const CLS = ["active", "starlink", "debris", "rocket", "analyst", "station"];     // also the draw order: stations end up on top
+  const show = { starlink: true, active: true, station: true, debris: true, rocket: true, analyst: true };
 
   let recs = [], meta = null, coast = [];
   let name = [], nid = [], clsOf = [], epMs = [], byCls = {};
@@ -51,7 +51,11 @@
     const cat = meta && meta.group_rows && meta.group_rows.active;
     s.textContent = N.toLocaleString("en-US") + " objects are shown: " + n("starlink").toLocaleString("en-US") + " Starlink and " +
       n("active").toLocaleString("en-US") + " other active satellites" + (cat ? " (the whole public active catalogue, " + cat.toLocaleString("en-US") + " entries in the latest update)" : "") +
-      ", " + n("station") + " stations and " + n("debris").toLocaleString("en-US") + " pieces of debris (every object CelesTrak names as debris). Rocket bodies, defunct satellites and anything too small to track are not shown.";
+      ", " + n("station") + " stations and " + n("debris").toLocaleString("en-US") + " pieces of debris (every object CelesTrak names as debris)" +
+      (n("rocket") ? ", " + n("rocket").toLocaleString("en-US") + " rocket bodies (names containing R/B)" : "") +
+      (n("analyst") ? " and " + n("analyst").toLocaleString("en-US") + " analyst objects (tracked, without an official catalogue number)" : "") +
+      ". Defunct satellites that CelesTrak no longer lists as active, and anything too small to track, are not shown." +
+      (meta && meta.failed_groups && meta.failed_groups.length ? " Not available in this update: " + meta.failed_groups.join(", ") + "." : "");
   }
   // growth.csv: one row per day, written by the daily-snapshot workflow. Optional: the page works without it.
   function showGrowth() {

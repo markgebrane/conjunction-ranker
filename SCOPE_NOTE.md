@@ -5,7 +5,7 @@ No em dashes. ESA figures are from the Space Environment Report 2026 (Issue 10.1
 
 ## Short version, for the page (under the search card or in the footer)
 
-**What this page does not show.** It plots what CelesTrak publishes as element sets: the active satellites, stations, and about 10,000 objects with DEB in their name. ESA estimates about 68,450 objects larger than 10 cm in orbit, about 11,300 of them active payloads, plus 1.5 million debris objects between 1 and 10 cm. Rocket bodies and objects CelesTrak does not label as debris are not on the page, and nothing below about 10 cm is tracked at all. So an empty close-approach list means nothing in this data came close. It does not mean the object is safe. Collision probabilities here are experimental and not validated.
+**What this page does not show.** It plots what CelesTrak publishes as element sets: the active satellites, stations, about 10,000 objects with DEB in their name, the objects named R/B (rocket bodies) and CelesTrak's analyst objects. ESA estimates about 68,450 objects larger than 10 cm in orbit, about 11,300 of them active payloads, plus 1.5 million debris objects between 1 and 10 cm. Defunct satellites that CelesTrak no longer lists as active and objects it does not label are not on the page, and nothing below about 10 cm is tracked at all. So an empty close-approach list means nothing in this data came close. It does not mean the object is safe. Collision probabilities here are experimental and not validated.
 
 ## Long version, for LIVE.md
 
@@ -19,7 +19,7 @@ ESA's Space Environment Report 2026 (Issue 10.1, 8 September 2026) puts the real
 - about 1.5 million debris objects from 1 cm to 10 cm;
 - about 230 million debris objects from 1 mm to 1 cm.
 
-Objects below roughly 10 cm are not tracked, so no public element set exists for them. Of the roughly 29,000 tracked objects that are not active payloads (my arithmetic from ESA's tracked and payload totals), the page shows the ones named as debris. Rocket bodies, unnamed objects and defunct satellites are not shown. A fuller tracked catalogue is distributed through Space-Track, whose terms this project does not use on the public page.
+Objects below roughly 10 cm are not tracked, so no public element set exists for them. Of the roughly 29,000 tracked objects that are not active payloads (my arithmetic from ESA's tracked and payload totals), the page shows the ones named as debris or as rocket bodies, plus the analyst objects. Unnamed objects and defunct satellites that are no longer listed as active are not shown. A fuller tracked catalogue is distributed through Space-Track, whose terms this project does not use on the public page.
 
 What this means for reading the page:
 

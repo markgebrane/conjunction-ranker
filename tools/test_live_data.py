@@ -69,6 +69,10 @@ def fake_rows(group, n, base, hours_old_fn):
             name = f"STARLINK-{k}"
         elif group == "debris":
             name = f"FRAGMENT {k} DEB" if k % 500 else f"DEBUT-{k}"   # every 500th name has DEB but is not debris
+        elif group == "rocket":
+            name = f"SL-8 R/B {k}" if k % 10 else f"SL-8 R/B {k} DEB"  # every 10th is a fragment of a rocket body
+        elif group == "analyst":
+            name = f"OBJECT {k}"
         else:
             name = f"{group}-{k}"
         r.update(OBJECT_NAME=name, OBJECT_ID="2000-001A", EPOCH=epoch(hours_old_fn(k)), MEAN_MOTION="15.1",
@@ -80,7 +84,8 @@ def fake_rows(group, n, base, hours_old_fn):
 
 # the station ids (25000..25029) also appear at the start of the active list, as the real ISS does
 # debris ids start at 101000, so they are six digits, as the newest real objects are
-SIZES = {"stations": (30, 25000), "active": (17000, 25000), "debris": (10300, 101000)}
+SIZES = {"stations": (30, 25000), "active": (17000, 25000), "debris": (10300, 101000),
+         "rocket": (2400, 150000), "analyst": (300, 180000)}
 
 
 def run_main(get, out, ids="/nonexistent.json"):
@@ -114,10 +119,47 @@ def test_fetch_drops_stale_and_writes():
     assert d["group_rows"]["debris"] == 10300 - len(range(0, 10300, 500)), d["group_rows"]
     assert any(o["NORAD_CAT_ID"] >= 100000 for o in deb), "six-digit catalogue numbers must survive"
     assert all(isinstance(o["NORAD_CAT_ID"], int) for o in d["objects"])
+    rb = [o for o in d["objects"] if o["cls"] == "rocket"]
+    assert rb and all("R/B" in o["OBJECT_NAME"] and " DEB" not in o["OBJECT_NAME"] for o in rb), "rocket class must hold rocket bodies only"
+    assert d["group_rows"]["rocket"] == 2400 - len(range(0, 2400, 10)), d["group_rows"]
+    assert any(o["cls"] == "analyst" for o in d["objects"]) and d["failed_groups"] == []
     assert set(d["objects"][0]) == set(F.FIELDS) | {"cls"}, "only the needed fields are written"
     print(f"ok fetch writes a checked file: {d['counts']}, dropped {d['stale_dropped']} stale rows, "
           f"{os.path.getsize(out) / 1e6:.1f} MB")
     return out
+
+
+def test_optional_groups_fail_softly():
+    tmp = tempfile.mkdtemp(); out = os.path.join(tmp, "sats.json")
+    calls = []
+
+    def get(group):
+        calls.append(group)
+        if group == "rocket":
+            raise RuntimeError("HTTP 403")
+        n, base = SIZES[group]
+        return fake_rows(group, n, base, lambda k: 6)
+
+    run_main(get, out)
+    d = json.load(open(out))
+    assert d["failed_groups"] == ["rocket"] and "analyst" not in calls, calls   # no further request after a failure
+    assert C.check(d) == [] and not any(o["cls"] in ("rocket", "analyst") for o in d["objects"])
+    # the missing class must not trip the drop check against a file that had it
+    old = good_doc(); old["objects"] += [dict(old["objects"][0], cls="rocket", NORAD_CAT_ID=900000 + i) for i in range(2000)]
+    assert C.compare_previous(d, old) == [], C.compare_previous(d, old)
+    d2 = dict(d, failed_groups=[])                                   # same file, but claiming nothing failed
+    assert any("class rocket fell" in b for b in C.compare_previous(d2, old))
+    # a core list failing is still fatal
+    def get2(group):
+        if group == "active":
+            raise RuntimeError("HTTP 503")
+        n, base = SIZES[group]
+        return fake_rows(group, n, base, lambda k: 6)
+    try:
+        run_main(get2, out); raise SystemExit("should have raised")
+    except RuntimeError as e:
+        assert "503" in str(e)
+    print("ok a failing optional list is skipped (no more requests, no false drop alarm); a core list failing is fatal")
 
 
 def test_recheck_of_a_stored_copy():
@@ -171,5 +213,6 @@ if __name__ == "__main__":
     test_recheck_of_a_stored_copy()
     test_previous_comparison()
     test_fetch_drops_stale_and_writes()
+    test_optional_groups_fail_softly()
     test_failed_check_keeps_old_file()
     print("ALL OK")
