@@ -1,0 +1,70 @@
+name: dataset
+
+# Grows the element-set dataset. After every fresh live-data run (scheduled or manual, not page-only
+# pushes) it takes the sats.json that is live on the site, keeps only element sets not seen in the
+# last 11 days, and uploads them as release assets (elsets-YYYY-MM-DD.parquet plus a manifest) to
+# the monthly release data-YYYY-MM. Nothing is committed to the repository, and this workflow
+# never calls CelesTrak: it reads the file the site already serves.
+# It is separate from live-data on purpose: if it fails, the site is not affected.
+
+on:
+  workflow_run:
+    workflows: ["live-data"]
+    types: [completed]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write          # needed only to create releases and upload assets
+
+concurrency:
+  group: dataset
+  cancel-in-progress: false
+
+jobs:
+  append:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pyarrow
+        run: pip install --quiet pyarrow
+
+      - name: Get the data that is live on the site and check it
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          curl -fsSL --retry 3 --retry-delay 20 --max-time 60 -o sats.json "https://${owner}.github.io/${repo}/data/sats.json"
+          python tools/check_data.py sats.json --max-age-h 6
+
+      - name: Fetch the last 11 days of files (to skip element sets already stored)
+        run: |
+          mkdir -p seen out
+          for d in $(seq 0 10); do
+            day=$(date -u -d "-${d} day" +%F)
+            gh release download "data-${day:0:7}" --pattern "elsets-${day}.*" --dir seen --clobber 2>/dev/null || true
+          done
+          ls -l seen | tail -n 25
+
+      - name: Append the new element sets
+        run: python tools/append_elsets.py sats.json --seen seen --out out --max-age-h 6
+
+      - name: Upload to the monthly release
+        run: |
+          shopt -s nullglob
+          files=(out/elsets-*)
+          if [ ${#files[@]} -eq 0 ]; then echo "Nothing new to upload."; exit 0; fi
+          name=$(basename "${files[0]}")
+          day=${name:8:10}
+          tag="data-${day:0:7}"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "Element sets ${day:0:7}" --latest=false \
+              --notes "Public CelesTrak element sets, one file per UTC day, each element set stored once on the day it was first seen. See DATASET.md in the repository for the schema and quality flags."
+          fi
+          gh release upload "$tag" "${files[@]}" --clobber
+          echo "Uploaded ${files[*]} to release $tag"

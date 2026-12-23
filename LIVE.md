@@ -13,6 +13,7 @@ A 3D globe of every active satellite in the public CelesTrak catalogue (about 17
 
 CelesTrak publishes new GP data about every 2 hours and asks for one download per update. Every 3 hours stays inside that. Do not shorten the schedule, and do not run the workflow by hand repeatedly (each manual run is one CelesTrak download).
 7. After every fresh fetch, `tools/build_passes.py` precomputes the closest passes for every object (see "Precomputed passes" below) and writes `docs/data/passes.json`. It makes no CelesTrak call. If it fails, the last good file is kept and the site is still deployed.
+8. `.github/workflows/dataset.yml` runs after every fresh live-data run and stores the element sets that are new since the last run as release assets (see `DATASET.md`). It reads the file the site serves, makes no CelesTrak call, and cannot affect the site if it fails. It is the only workflow with `contents: write`.
 
 ## Precomputed passes
 
@@ -44,6 +45,8 @@ Order matters:
 ## Tests
 
 `python tools/test_live_data.py` (no network, no pytest) covers the data checks, the stale filter, Starlink classification, de-duplication, the drop-versus-live check, and that a failed fetch or failed check leaves the old file in place.
+
+`python tools/test_elsets.py` (needs pyarrow) checks that each element set is stored once across runs and days, that bad inputs are refused, and that suspicious rows are flagged and kept.
 
 `python tools/test_passes.py` (needs numpy, scipy, sgp4) checks the passes job against a brute-force search and checks that bad passes files are refused.
 
