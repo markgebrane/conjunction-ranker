@@ -10,12 +10,21 @@ name: live-data
 #  - after a fresh fetch, tools/build_passes.py precomputes the closest passes for every object
 #    (no CelesTrak call, about 3 minutes). If it fails, the last good passes file is kept and the
 #    site is still deployed; the page falls back to its in-browser search when there is none.
+#  - TOO SOON guard: two triggers can fire (GitHub's cron and an external pinger that calls
+#    workflow_dispatch). A schedule or dispatch run whose live data is under 2 hours old skips the
+#    CelesTrak download and the deploy, so CelesTrak is never hit twice for one data update.
+#    A by-hand run can set "force" to override.
 # If a check fails the site is not touched and the old deployment stays up.
 
 on:
   schedule:
     - cron: "17 */3 * * *"   # every 3 hours; CelesTrak GP data updates about every 2 hours. Do not shorten.
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Download even if the live data is less than 2 hours old (a by-hand run; one CelesTrak download per data update still applies)"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -23,6 +32,7 @@ on:
       - "tools/fetch_live.py"
       - "tools/check_data.py"
       - "tools/build_passes.py"
+      - "tools/should_fetch.py"
       - ".github/workflows/live-data.yml"
 
 permissions:
@@ -50,6 +60,7 @@ jobs:
         id: mode
         env:
           EVENT: ${{ github.event_name }}
+          FORCE: ${{ github.event.inputs.force }}
         run: |
           if [ "$EVENT" = "push" ]; then
             # Reuse the data that is already live. Never call CelesTrak from a push.
@@ -71,6 +82,17 @@ jobs:
             repo="${GITHUB_REPOSITORY#*/}"
             curl -fsSL --max-time 30 -o "$RUNNER_TEMP/previous.json" \
               "https://${owner}.github.io/${repo}/data/sats.json" || rm -f "$RUNNER_TEMP/previous.json"
+            if [ -f "$RUNNER_TEMP/previous.json" ] && [ "$FORCE" != "true" ]; then
+              rc=0
+              python tools/should_fetch.py "$RUNNER_TEMP/previous.json" --min-minutes 120 || rc=$?
+              if [ "$rc" = "10" ]; then
+                echo "::notice::Skipped: the live data is under 2 hours old, so no CelesTrak download."
+                echo "deploy=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              elif [ "$rc" != "0" ]; then
+                exit "$rc"
+              fi
+            fi
             python tools/fetch_live.py
             if [ -f "$RUNNER_TEMP/previous.json" ]; then
               python tools/check_data.py docs/data/sats.json --max-age-h 1 --previous "$RUNNER_TEMP/previous.json"

@@ -65,10 +65,10 @@ def qc_flags(o, epoch, generated):
     return ";".join(f)
 
 
-def load_seen_keys(seen_dir):
+def load_seen_keys(seen_dir, prefix="elsets"):
     import pyarrow.parquet as pq
     keys = set()
-    for fn in sorted(glob.glob(os.path.join(seen_dir, "elsets-*.parquet"))):
+    for fn in sorted(glob.glob(os.path.join(seen_dir, prefix + "-*.parquet"))):
         t = pq.read_table(fn, columns=["norad_id", "epoch"])
         ids = t.column("norad_id").to_pylist()
         eps = t.column("epoch").cast("int64").to_pylist()          # microseconds since 1970 (UTC)
@@ -84,7 +84,7 @@ def sha256_of(path):
     return h.hexdigest()
 
 
-def append(doc, seen_dir, out_dir, max_age_h=6.0, now=None):
+def append(doc, seen_dir, out_dir, max_age_h=6.0, now=None, source="CelesTrak GP (public)", prefix="elsets"):
     """Returns the number of new rows written (0 = nothing written). Raises ValueError if refused."""
     import pyarrow as pa
     import pyarrow.parquet as pq
@@ -97,7 +97,7 @@ def append(doc, seen_dir, out_dir, max_age_h=6.0, now=None):
     if generated > now + timedelta(minutes=10):
         raise ValueError("input is dated in the future")
     day = generated.strftime("%Y-%m-%d")
-    seen = load_seen_keys(seen_dir) if os.path.isdir(seen_dir) else set()
+    seen = load_seen_keys(seen_dir, prefix) if os.path.isdir(seen_dir) else set()
 
     rows, dup_in_input = [], set()
     for o in doc["objects"]:
@@ -113,7 +113,7 @@ def append(doc, seen_dir, out_dir, max_age_h=6.0, now=None):
         rows.append({"norad_id": key[0], "object_name": str(o.get("OBJECT_NAME", "")), "object_id": str(o.get("OBJECT_ID", "")),
                      "cls": str(o.get("cls", "")), "epoch": epoch, **vals, "first_seen_utc": generated,
                      "epoch_age_h_at_first_seen": round((generated - epoch).total_seconds() / 3600.0, 3),
-                     "qc_flags": qc_flags(o, epoch, generated), "source": "CelesTrak GP (public)"})
+                     "qc_flags": qc_flags(o, epoch, generated), "source": source})
     if not rows:
         return 0
 
@@ -126,7 +126,7 @@ def append(doc, seen_dir, out_dir, max_age_h=6.0, now=None):
         ("epoch_age_h_at_first_seen", pa.float64()), ("qc_flags", pa.string()), ("source", pa.string())])
     new = pa.Table.from_pylist(rows, schema=schema)
 
-    name = f"elsets-{day}"
+    name = f"{prefix}-{day}"
     prev_path = os.path.join(seen_dir, name + ".parquet") if os.path.isdir(seen_dir) else None
     table = new
     prev_manifest = {"snapshots": []}
@@ -160,7 +160,7 @@ def append(doc, seen_dir, out_dir, max_age_h=6.0, now=None):
                 "epoch_min_utc": datetime.fromtimestamp(min(ep) / 1e6, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "epoch_max_utc": datetime.fromtimestamp(max(ep) / 1e6, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "classes": classes, "qc_flag_counts": flags, "snapshots": snaps, "columns": COLUMNS,
-                "source": "CelesTrak GP (public element sets)", "key": ["norad_id", "epoch"],
+                "source": source, "key": ["norad_id", "epoch"],
                 "note": "Each element set appears once, on the UTC day it was first seen. Rows are flagged, never dropped."}
     with open(os.path.join(out_dir, name + ".manifest.json"), "w") as f:
         json.dump(manifest, f, indent=1)

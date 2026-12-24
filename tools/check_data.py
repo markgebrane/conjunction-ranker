@@ -8,8 +8,8 @@ Run:  python tools/check_data.py docs/data/sats.json [--max-age-h 12] [--previou
 
 The thresholds below match the current list in fetch_live.py: the whole CelesTrak active
 catalogue (about 17,000 objects, of which most are Starlink), stations, and every object named
-DEB (about 10,000). Rocket bodies and analyst objects are optional and have no floor yet (they
-are new, and a floor needs a real count; set one after the first real run). A class listed in
+DEB (about 10,000). Rocket bodies and analyst objects are optional; their floors (1,000 and 250, about half of
+the first real counts) apply only when the class was fetched. A class listed in
 the file's failed_groups was not fetched this time and is skipped by the floors and the drop check. They are floors, about half of today's numbers, so that a half-empty answer
 from CelesTrak is refused while normal growth and decay never trip them. With --previous, a drop of more than
 MAX_DROP against the file that is currently live is refused too.
@@ -18,7 +18,7 @@ import argparse, json, sys
 from datetime import datetime, timezone
 
 MIN_TOTAL = 12000
-MIN_BY_CLASS = {"starlink": 4000, "active": 2000, "debris": 5000, "station": 5}   # rocket, analyst: none yet
+MIN_BY_CLASS = {"starlink": 4000, "active": 2000, "debris": 5000, "station": 5, "rocket": 1000, "analyst": 250}   # about half of the first real counts (2,182 and 545)
 MAX_DROP = 0.15          # versus the file that is live now (a real catalogue never shrinks that fast)
 MAX_EPOCH_AGE_D = 10.0   # an element set older than this is dropped (probably decayed or lost)
 REQUIRED = ("OBJECT_NAME", "EPOCH", "MEAN_MOTION", "ECCENTRICITY", "INCLINATION", "RA_OF_ASC_NODE",

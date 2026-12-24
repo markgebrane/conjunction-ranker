@@ -21,12 +21,13 @@ def obj(i, cls, hours_old=5.0):
     return {"OBJECT_NAME": f"{cls}-{i}", "EPOCH": epoch(hours_old), "MEAN_MOTION": 15.1, "ECCENTRICITY": 0.001,
             "INCLINATION": 53.0, "RA_OF_ASC_NODE": 10.0, "ARG_OF_PERICENTER": 20.0, "MEAN_ANOMALY": 30.0,
             "BSTAR": 1e-4, "MEAN_MOTION_DOT": 1e-5, "MEAN_MOTION_DDOT": 0.0,
-            "NORAD_CAT_ID": {"starlink": 100000, "active": 200000, "debris": 300000, "station": 400000}[cls] + i, "cls": cls}
+            "NORAD_CAT_ID": {"starlink": 100000, "active": 200000, "debris": 300000, "station": 400000, "rocket": 500000, "analyst": 600000}[cls] + i, "cls": cls}
 
 
 def good_doc(n_star=9500, n_active=3400):
     objs = ([obj(i, "starlink") for i in range(n_star)] + [obj(i, "active") for i in range(n_active)]
-            + [obj(i, "debris") for i in range(6000)] + [obj(i, "station") for i in range(17)])
+            + [obj(i, "debris") for i in range(6000)] + [obj(i, "station") for i in range(17)]
+            + [obj(i, "rocket") for i in range(1500)] + [obj(i, "analyst") for i in range(400)])
     return {"generated_utc": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"), "source": "CelesTrak GP (public)", "objects": objs}
 
 
@@ -44,6 +45,12 @@ def test_each_problem_is_caught():
     assert any("class active" in b for b in C.check(d, now=NOW))
     d = good_doc(); d["objects"] = [o for o in d["objects"] if o["cls"] != "debris"]
     assert any("class debris" in b for b in C.check(d, now=NOW))
+    d = good_doc(); d["objects"] = [o for o in d["objects"] if o["cls"] != "rocket"]
+    assert any("class rocket" in b for b in C.check(d, now=NOW))
+    d["failed_groups"] = ["rocket"]
+    assert not any("class rocket" in b for b in C.check(d, now=NOW))
+    d = good_doc(); d["objects"] = [o for o in d["objects"] if o["cls"] != "analyst"]
+    assert any("class analyst" in b for b in C.check(d, now=NOW))
     d = good_doc(); d["objects"][3]["EPOCH"] = epoch(24 * 12)       # 12 days old
     assert any("older than 10 days" in b for b in C.check(d, now=NOW))
     d = good_doc(); d["objects"][4]["NORAD_CAT_ID"] = d["objects"][5]["NORAD_CAT_ID"]
@@ -85,7 +92,7 @@ def fake_rows(group, n, base, hours_old_fn):
 # the station ids (25000..25029) also appear at the start of the active list, as the real ISS does
 # debris ids start at 101000, so they are six digits, as the newest real objects are
 SIZES = {"stations": (30, 25000), "active": (17000, 25000), "debris": (10300, 101000),
-         "rocket": (2400, 150000), "analyst": (300, 180000)}
+         "rocket": (2400, 150000), "analyst": (580, 180000)}
 
 
 def run_main(get, out, ids="/nonexistent.json"):
@@ -142,7 +149,7 @@ def test_optional_groups_fail_softly():
 
     run_main(get, out)
     d = json.load(open(out))
-    assert d["failed_groups"] == ["rocket"] and "analyst" not in calls, calls   # no further request after a failure
+    assert d["failed_groups"] == ["rocket", "analyst"] and "analyst" not in calls, calls   # analyst was not requested, so it is listed as missing too   # no further request after a failure
     assert C.check(d) == [] and not any(o["cls"] in ("rocket", "analyst") for o in d["objects"])
     # the missing class must not trip the drop check against a file that had it
     old = good_doc(); old["objects"] += [dict(old["objects"][0], cls="rocket", NORAD_CAT_ID=900000 + i) for i in range(2000)]
@@ -176,7 +183,7 @@ def test_recheck_of_a_stored_copy():
 def test_previous_comparison():
     new = good_doc(); old = good_doc(n_star=10000, n_active=3500)
     assert C.compare_previous(new, old) == []                       # normal wobble
-    short = good_doc(n_star=7000)
+    short = good_doc(n_star=5000)
     assert any("class starlink fell" in b for b in C.compare_previous(short, old))
     assert any("total fell" in b for b in C.compare_previous(short, old))
     assert C.compare_previous(new, {"objects": []}) == []           # nothing to compare with

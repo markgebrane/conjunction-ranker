@@ -134,7 +134,10 @@ def main():
     objects, seen, dropped, group_rows, failed = [], set(), 0, {}, []
     for i, (group, cls, n) in enumerate(GROUPS):
         if failed:
-            break                      # an optional list failed: make no further request this time
+            # an optional list failed: make no further request this time, and say that the lists
+            # not requested are missing too (so the checks skip them instead of refusing the file)
+            failed.extend(g for g, _, _ in GROUPS[i:] if g in OPTIONAL and g not in failed)
+            break
         if i:
             time.sleep(PAUSE_S)
         try:
