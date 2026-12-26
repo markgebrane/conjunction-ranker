@@ -95,9 +95,9 @@ jobs:
             fi
             python tools/fetch_live.py
             if [ -f "$RUNNER_TEMP/previous.json" ]; then
-              python tools/check_data.py docs/data/sats.json --max-age-h 1 --previous "$RUNNER_TEMP/previous.json"
+              python tools/check_data.py docs/data/sats.json --max-age-h 1 --previous "$RUNNER_TEMP/previous.json" --epoch-at-generation
             else
-              python tools/check_data.py docs/data/sats.json --max-age-h 1
+              python tools/check_data.py docs/data/sats.json --max-age-h 1 --epoch-at-generation
             fi
             echo "deploy=true" >> "$GITHUB_OUTPUT"
           fi
