@@ -30,10 +30,11 @@ This page states what has been tested, on how much data, and what it does and do
 
 Method: element sets are rebuilt as they were at the time SOCRATES computed its list (`fetch_asof.py`, from Space-Track history), then screened with the same window start (`screen.py`), then compared event by event (`recall_report.py`).
 
-Result: all 64 SOCRATES events in the matched set were found. With 64 of 64, the lower bound on recall is about 94% (95% confidence).
+Result: all 64 SOCRATES events in the evaluated window were found. The window is 2026-12-20 01:00 to 2026-12-22 01:00 UTC. The input file `socrates_asof.csv` is a filtered extract of SOCRATES, not its full list: 81 events over 2026-12-19 to 2026-12-25 for 64 distinct asset satellites (Starlinks), of which 64 fall inside the window and 17 outside it. How the extract was chosen is not recorded in this repository. With 64 of 64, the lower bound on recall is about 94% (95% confidence), for those events only.
 
 What this shows: the screener agrees with an independent public screener on geometry.
 What it does not show: that the close approaches are physically real, or that any collision probability is right. Both tools use the same kind of orbit propagation (SGP4) and public element sets, so they can share the same error. Precision is only meaningful for the objects SOCRATES covers.
+What it does not cover: this is 64 events in one 2-day window, with Starlinks as the asset, using element sets from Space-Track history. It is not a recall figure for the live page, which uses CelesTrak groups and misses some objects (see Input checks), and it says little about debris.
 
 ### 2. How wrong are public element sets? Starlink, against SpaceX's own published trajectories
 
