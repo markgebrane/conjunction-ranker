@@ -10,7 +10,7 @@ Every number on the page falls into one of four layers. Each layer has its own t
 
 | Layer | Question | Truth used | Ceiling | Status |
 |---|---|---|---|---|
-| 1. Input data | Are the element sets fresh, complete and correctly transcribed? | Source files, catalogue counts, cross-source key match | Checks the pipeline, not physics | Age gates and counts running; key match TBD |
+| 1. Input data | Are the element sets fresh, complete and correctly transcribed? | Source files, catalogue counts, cross-source key match | Checks the pipeline, not physics | Age gates and counts running; key match and coverage gap measured once (see Input checks) |
 | 2. Orbit error | How wrong are public element sets as a function of age? | SpaceX ephemerides (Starlink only) | About a third of objects; no debris | Measured once on 100 Starlinks (see Measured results, parts 2 and 3); repeats on later days TBD |
 | 3. Miss distance and probability | Is the stated uncertainty honest? | Starlink ephemerides, and later element sets for the same pair | Later element set has its own error of about 1 km | Per-axis calibration measured once (part 3); event-level archive collecting since 2026-12-25, first evaluation TBD |
 | 4. Detection | Do we find what a reference screen finds? | SOCRATES list | Same kind of propagation and inputs, so a regression test only | 64 of 64 matched events found (part 1) |
@@ -130,9 +130,10 @@ Pc: cannot be validated directly, because real collisions are far too rare. Pc s
 - Precision, not recall: the archive scores predictions that were made, not events that were missed.
 - Manoeuvres are not detected for most objects.
 
-### Input checks still to run
+### Input checks (first results)
 
-- Key match: for every (norad_id, epoch) present in both CelesTrak and Space-Track, compare all orbital elements. Expected result: identical, because both come from the same source. Any mismatch is a pipeline bug. Result: TBD.
+- Key match, first run: the private Space-Track file for 2026-12-25 against 4 public CelesTrak daily files. 60,965 of 68,233 private keys (89.35%) also exist in the public files, and 2 of those 60,965 matched rows differ in any orbital element (0.003%). Both differences are small and look like an element set re-issued at the same epoch, not a parsing error; this was not checked row by row. Object names differ on 7,913 matched rows, in formatting only in the examples inspected (for example HULIANWANG DIGUI 249 against HULIANWANG DIGUI-249, or a provisional name against a designator).
+- Coverage gap, first measurement: of 29,484 distinct objects with a new element set in the private archive on 2026-12-25, 2,853 (9.7%) appear in none of the public files. By the private archive's classes: 2,733 payloads, 69 debris, 50 rocket bodies and 1 unknown. CelesTrak's group list has no group for inactive payloads, so these are most likely defunct satellites outside the active group. The public screen does not see them. Space-Track data would cover them but is not used publicly (see Data sources).
 - Rows with epochs in the future are flagged in the private archive (10 on 2026-12-25). They must be excluded from any truth comparison.
 
 ## What this project does not claim
@@ -142,6 +143,7 @@ Pc: cannot be validated directly, because real collisions are far too rare. Pc s
 - It does not claim that detection against SOCRATES means real conjunctions are found.
 - It does not publish individual passes.
 - It does not claim accuracy for debris beyond what the checks above show.
+- It does not screen objects that CelesTrak's groups omit, about 2,850 mostly defunct payloads on 2026-12-25. Conjunctions involving them are invisible to the page.
 
 ## Evaluation schedule
 
@@ -153,3 +155,4 @@ Pc: cannot be validated directly, because real collisions are far too rare. Pc s
 ## Revision log
 
 - 2026-12-26: the earlier measured results were kept unchanged. Overview and ongoing checks were added around them.
+- 2026-12-26: first key-match and coverage measurements added.
