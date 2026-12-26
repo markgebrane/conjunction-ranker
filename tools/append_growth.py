@@ -23,7 +23,9 @@ MAX_AGE_H = 12
 
 def make_row(doc, now=None):
     now = now or datetime.now(timezone.utc)
-    bad = check_data.check(doc, now=now, max_age_h=MAX_AGE_H)
+    # element-set ages are judged as of generated_utc: the file is checked hours after it was built,
+    # and an element set 9.9 days old at generation must not count as stale just because time passed
+    bad = check_data.check(doc, now=now, max_age_h=MAX_AGE_H, epoch_at_generation=True)
     if bad:
         raise ValueError("data check failed: " + "; ".join(bad))
     counts = check_data.class_counts(doc)

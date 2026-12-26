@@ -43,7 +43,19 @@ def test_all():
         try: G.append(doc(), z); assert False
         except ValueError: pass
         assert open(z).read() == "a,b\n1,2\n"
-    print("ok growth: one row per day, refuses stale or bad data, keeps a foreign file untouched")
+        # an element set 9.9 days old at generation is 10.1 days old two hours later: still accepted
+        aged = doc(generated_utc=(NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        gen = datetime.strptime(aged["generated_utc"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        aged["objects"][3]["EPOCH"] = (gen - timedelta(days=9.95)).strftime("%Y-%m-%dT%H:%M:%S.%f")
+        assert C.check(aged, now=NOW, max_age_h=12), "plain check judges it as of now and flags it"
+        assert G.append(aged, os.path.join(t, "aged.csv")) == "written"
+        # but a set already older than 10 days AT generation is still refused
+        over = doc(generated_utc=(NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+        over["objects"][3]["EPOCH"] = (gen - timedelta(days=10.5)).strftime("%Y-%m-%dT%H:%M:%S.%f")
+        try: G.append(over, os.path.join(t, "over.csv")); assert False
+        except ValueError: pass
+        assert not os.path.exists(os.path.join(t, "over.csv"))
+    print("ok growth: one row per day, refuses stale or bad data, judges element-set age as of generation, keeps a foreign file untouched")
 
 if __name__ == "__main__":
     test_all(); print("ALL OK")
