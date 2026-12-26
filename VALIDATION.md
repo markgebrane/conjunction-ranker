@@ -135,6 +135,7 @@ Pc: cannot be validated directly, because real collisions are far too rare. Pc s
 
 - Key match, first run: the private Space-Track file for 2026-12-25 against 4 public CelesTrak daily files. 60,965 of 68,233 private keys (89.35%) also exist in the public files, and 2 of those 60,965 matched rows differ in any orbital element (0.003%). Both differences are small and look like an element set re-issued at the same epoch, not a parsing error; this was not checked row by row. Object names differ on 7,913 matched rows, in formatting only in the examples inspected (for example HULIANWANG DIGUI 249 against HULIANWANG DIGUI-249, or a provisional name against a designator).
 - Coverage gap, first measurement: of 29,484 distinct objects with a new element set in the private archive on 2026-12-25, 2,853 (9.7%) appear in none of the public files. By the private archive's classes: 2,733 payloads, 69 debris, 50 rocket bodies and 1 unknown. CelesTrak's group list has no group for inactive payloads, so these are most likely defunct satellites outside the active group. The public screen does not see them. Space-Track data would cover them but is not used publicly (see Data sources).
+- Coverage test, first result: the same screen was run twice for one day (window starting 2026-12-26 00:00 UTC, 1 day, 5 km), for a random 1,500 of 10,878 Starlinks against all other objects in the private Space-Track file of 2026-12-25. One run used every object, the other left out the 2,848 objects that no public CelesTrak file contains. The full run found 1,513 events and the CelesTrak-only run found 1,368, so 145 events (9.6%, 95% interval 8.2% to 11.2%) were lost. Measured against the full-catalogue baseline, the public screen finds 90.4% of events (88.8% to 91.8%). The loss was similar at every miss distance. The 145 events involve 46 unseen objects (143 payloads and 2 rocket bodies), and 15 of those objects cause 103 events. By name and catalogue number most of them are old satellites, for example several COSMOS satellites and ASAP-S. Two checks passed: no event was lost while the other object was visible, and the CelesTrak-only run produced no event that the full run lacks. Limits: Starlinks as the asset only, one day, element sets at most 3 days old, and Starlink pairs with other Starlinks are not included.
 - Rows with epochs in the future are flagged in the private archive (10 on 2026-12-25). They must be excluded from any truth comparison.
 
 ## What this project does not claim
@@ -144,7 +145,7 @@ Pc: cannot be validated directly, because real collisions are far too rare. Pc s
 - It does not claim that detection against SOCRATES means real conjunctions are found.
 - It does not publish individual passes.
 - It does not claim accuracy for debris beyond what the checks above show.
-- It does not screen objects that CelesTrak's groups omit, about 2,850 mostly defunct payloads on 2026-12-25. Conjunctions involving them are invisible to the page.
+- It does not screen objects that CelesTrak's groups omit, about 2,850 mostly defunct payloads on 2026-12-25. Conjunctions involving them are invisible to the page. In the first coverage test this was 9.6% of Starlink events.
 
 ## Evaluation schedule
 
@@ -157,3 +158,4 @@ Pc: cannot be validated directly, because real collisions are far too rare. Pc s
 
 - 2026-12-26: the earlier measured results were kept unchanged. Overview and ongoing checks were added around them.
 - 2026-12-26: first key-match and coverage measurements added.
+- 2026-12-26: first coverage test added (CelesTrak-only input against the full Space-Track input).
