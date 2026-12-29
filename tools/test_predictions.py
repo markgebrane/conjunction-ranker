@@ -302,6 +302,25 @@ def test_epoch_diagnostic_and_min_newer(d, doc):
     print("ok element-set diagnostics are reported, and --min-newer-h drops scorings from sets that are barely newer")
 
 
+def test_vrel_filter_partitions_the_table():
+    d = survival_scenario()                       # every row has a relative speed of 7.0 km/s
+    quiet = lambda *_: None
+    full = EV.evaluate(d, None, log=quiet)
+    slow = EV.evaluate(d, None, log=quiet, vrel_max=7.5)
+    fast = EV.evaluate(d, None, log=quiet, vrel_min=7.5)
+    none = EV.evaluate(d, None, log=quiet, vrel_min=8.0)
+    for i, e in enumerate(full["bins"]):
+        for key in ("judged", "survival_n", "scored_n"):
+            assert e[key] == slow["bins"][i][key] + fast["bins"][i][key], (e["lead"], key)
+            assert fast["bins"][i][key] == 0 and none["bins"][i][key] == 0, (e["lead"], key)
+    assert sum(e["judged"] for e in slow["bins"]) > 0
+    g = [v["vrel_kms"] for v in full["epoch_diag"].values() if v["vrel_kms"]]
+    assert g and all(abs(v["median"] - 7.0) < 1e-6 for v in g), g
+    assert "RELATIVE SPEED from 7.5 km/s" in EV.fmt(fast) and "below 7.5 km/s" in EV.fmt(slow) and "RELATIVE SPEED" not in EV.fmt(full)
+    shutil.rmtree(d)
+    print("ok the relative-speed filter splits the table without losing or double counting a pass")
+
+
 if __name__ == "__main__":
     test_clusters_and_bins()
     test_survival()
@@ -314,4 +333,5 @@ if __name__ == "__main__":
     shutil.rmtree(d)
     test_crowded_lists_are_not_counted_as_failures()
     test_pair_class_split_partitions_the_table()
+    test_vrel_filter_partitions_the_table()
     print("ALL OK")
