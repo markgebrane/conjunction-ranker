@@ -254,6 +254,27 @@ def test_crowded_lists_are_not_counted_as_failures():
     assert b["survival_n"] == 80 and abs(b["still_listed_share"] - 70 / 80) < 1e-9, b
     print("ok a pass missing from a full list is not counted as a failed prediction (87.5% not 70%)")
 
+def test_pair_class_split_partitions_the_table():
+    d = survival_scenario()
+    quiet = lambda *_: None
+    full = EV.evaluate(d, None, log=quiet)
+    parts = {k: EV.evaluate(d, None, log=quiet, only=k) for k in EV.PAIR_CLASSES}
+    for i, e in enumerate(full["bins"]):
+        for key in ("judged", "survival_n", "scored_n"):
+            assert e[key] == sum(q["bins"][i][key] for q in parts.values()), (e["lead"], key)
+    assert all(q["bins"][i]["judged"] == 0 for q in [parts["involves-debris"]] for i in range(len(full["bins"])))
+    assert parts["starlink-starlink"]["bins"][3]["judged"] > 0 and parts["other-payload"]["bins"][3]["judged"] > 0
+    try:
+        EV.evaluate(d, None, log=quiet, only="nonsense"); assert False
+    except ValueError:
+        pass
+    cp = full["coverage_by_pair_class"]
+    assert sum(v["events_judged"] for v in cp.values()) == full["events_judged"], cp
+    assert "RESTRICTED TO" in EV.fmt(parts["starlink-starlink"]) and "RESTRICTED TO" not in EV.fmt(full)
+    shutil.rmtree(d)
+    print("ok splitting by pair class: the three tables add up to the whole one")
+
+
 if __name__ == "__main__":
     test_clusters_and_bins()
     test_survival()
@@ -264,4 +285,5 @@ if __name__ == "__main__":
     test_no_newer_elset_means_no_score(d, doc)
     shutil.rmtree(d)
     test_crowded_lists_are_not_counted_as_failures()
+    test_pair_class_split_partitions_the_table()
     print("ALL OK")

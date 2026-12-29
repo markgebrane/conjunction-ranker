@@ -100,6 +100,16 @@ def group_of(ca, cb):
     return "payload" if (ca in PAYLOAD and cb in PAYLOAD) else "involves debris/rocket/analyst/unknown"
 
 
+PAIR_CLASSES = ("starlink-starlink", "other-payload", "involves-debris")
+
+
+def pair_class(ca, cb):
+    """starlink-starlink pairs share an orbital shell and element-set cadence, so they behave unlike the rest."""
+    if ca == "starlink" and cb == "starlink":
+        return PAIR_CLASSES[0]
+    return PAIR_CLASSES[1] if (ca in PAYLOAD and cb in PAYLOAD) else PAIR_CLASSES[2]
+
+
 def load_elsets(elsets_dir, ids):
     """norad id -> (epochs seconds sorted, rows) for the wanted ids only."""
     import pyarrow.parquet as pq
@@ -188,7 +198,9 @@ def stats(x):
     return {"median": float(np.median(x)), "p90": float(np.percentile(x, 90))}
 
 
-def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=12.0, thresholds=(5.0, 10.0), log=print):
+def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=12.0, thresholds=(5.0, 10.0), log=print, only=None):
+    if only is not None and only not in PAIR_CLASSES:
+        raise ValueError(f"only must be one of {PAIR_CLASSES}")
     P, meta = load_predictions(pred_dir)
     if P is None:
         return None
@@ -261,6 +273,10 @@ def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=
     groups = np.array([group_of(x, y) for x, y in zip(P["cls_a"], P["cls_b"])], dtype=object)
     ev_group = np.empty(n_ev, dtype=object)
     ev_group[ev] = groups
+    pair_cls = np.array([pair_class(x, y) for x, y in zip(P["cls_a"], P["cls_b"])], dtype=object)
+    ev_pair = np.empty(n_ev, dtype=object)
+    ev_pair[ev] = pair_cls
+    rowsel = np.ones(n_rows, dtype=bool) if only is None else (pair_cls == only)   # the table below covers these rows only
 
     report = {"meta": meta, "predictions": int(n_rows), "events": n_ev, "runs": int(len(run_t0)),
               "events_judged": int(had_final_run.sum()), "events_listed_in_last_run": int(listed_final.sum()),
@@ -314,12 +330,18 @@ def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=
         sel = had_final_run & (ev_group == g)
         cov_by_group[g] = {"events_judged": int(sel.sum()), "scored": int((sel & np.isfinite(real_miss)).sum())}
     report["coverage_by_group"] = cov_by_group
+    cov_by_pair = {}
+    for g in PAIR_CLASSES:
+        sel = had_final_run & (ev_pair == g)
+        cov_by_pair[g] = {"events_judged": int(sel.sum()), "scored": int((sel & np.isfinite(real_miss)).sum())}
+    report["coverage_by_pair_class"] = cov_by_pair
+    report["only"] = only
     report["median_epoch_gap_h"] = float(np.nanmedian(real_gap_h)) if np.isfinite(real_gap_h).any() else None
 
     for i in range(len(LEAD_EDGES_H) - 1):
-        inb = (bins == i) & row_ok
+        inb = (bins == i) & row_ok & rowsel
         entry = {"lead": bin_label(i), "judged": int(inb.sum())}
-        sel = (bins == i) & row_ok_surv & far
+        sel = (bins == i) & row_ok_surv & far & rowsel
         entry["survival_n"] = int(sel.sum())
         if sel.sum() >= MIN_N:
             sv = sel & row_surv
@@ -351,6 +373,10 @@ def fmt(report):
              f"no epoch: {c.get('no_epoch', 0)}; sgp4 failed: {c.get('sgp4_failed', 0)}")
     for g, v in report["coverage_by_group"].items():
         L.append(f"  {g}: {v['scored']} of {v['events_judged']} events scored")
+    for g, v in report.get("coverage_by_pair_class", {}).items():
+        L.append(f"  pair class {g}: {v['scored']} of {v['events_judged']} events scored")
+    if report.get("only"):
+        L.append(f"THE TABLE BELOW IS RESTRICTED TO: {report['only']} (the counts above are for all pairs)")
     if report.get("median_epoch_gap_h") is not None:
         L.append(f"median gap between the later element sets and the pass: {report['median_epoch_gap_h']:.1f} h")
     L.append("")
@@ -379,9 +405,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pred_dir"); ap.add_argument("elsets_dir", nargs="?")
     ap.add_argument("--json"); ap.add_argument("--tol-s", type=float, default=900)
+    ap.add_argument("--only", choices=PAIR_CLASSES, help="restrict the table to one kind of pair")
     ap.add_argument("--ref-max-lead-h", type=float, default=4.0); ap.add_argument("--window-h", type=float, default=12.0)
     a = ap.parse_args()
-    rep = evaluate(a.pred_dir, a.elsets_dir, a.tol_s, a.ref_max_lead_h, a.window_h)
+    rep = evaluate(a.pred_dir, a.elsets_dir, a.tol_s, a.ref_max_lead_h, a.window_h, only=a.only)
     if rep is None:
         print("no predictions found", file=sys.stderr)
         return 1
