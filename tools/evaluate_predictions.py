@@ -198,7 +198,9 @@ def stats(x):
     return {"median": float(np.median(x)), "p90": float(np.percentile(x, 90))}
 
 
-def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=12.0, thresholds=(5.0, 10.0), log=print, only=None, min_newer_h=0.0, vrel_min=None, vrel_max=None):
+def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=12.0, thresholds=(5.0, 10.0), log=print, only=None, min_newer_h=0.0, vrel_min=None, vrel_max=None, gate=None, gate_asset_d=1.0, gate_debris_d=4.5):
+    if gate not in (None, "inside", "outside"):
+        raise ValueError("gate must be 'inside' or 'outside'")
     if only is not None and only not in PAIR_CLASSES:
         raise ValueError(f"only must be one of {PAIR_CLASSES}")
     P, meta = load_predictions(pred_dir)
@@ -281,6 +283,15 @@ def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=
         rowsel &= P["vrel"] >= vrel_min       # relative speed at the pass, km/s: slow co-orbiting pairs vs fast crossings
     if vrel_max is not None:
         rowsel &= P["vrel"] < vrel_max
+    # The risk code does not trust Pc when an element set is older than 1 day (assets) or 4.5 days (debris).
+    # 'inside' = both objects' sets, at the predicted pass, are within those limits. Unknown epoch counts as outside.
+    pay_a = np.array([c in PAYLOAD for c in P["cls_a"]], dtype=bool); pay_b = np.array([c in PAYLOAD for c in P["cls_b"]], dtype=bool)
+    age_a = (P["tca"] - P["ea"]) / 86400.0; age_b = (P["tca"] - P["eb"]) / 86400.0
+    inside = (P["ea"] > 0) & (P["eb"] > 0) & (age_a <= np.where(pay_a, gate_asset_d, gate_debris_d)) & (age_b <= np.where(pay_b, gate_asset_d, gate_debris_d))
+    if gate == "inside":
+        rowsel &= inside
+    elif gate == "outside":
+        rowsel &= ~inside
 
     report = {"meta": meta, "predictions": int(n_rows), "events": n_ev, "runs": int(len(run_t0)),
               "events_judged": int(had_final_run.sum()), "events_listed_in_last_run": int(listed_final.sum()),
@@ -353,11 +364,12 @@ def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=
         sc = (ev_pair == g) & np.isfinite(real_miss)
         jd = (ev_pair == g) & had_final_run
         vr = P["vrel"][pair_cls == g]
-        diag[g] = {"vrel_kms": q3(vr), "scored_events": int(sc.sum()), "used_age_h_scored": q3(used_age_h[sc]), "used_age_h_judged": q3(used_age_h[jd]),
+        diag[g] = {"inside_gate_share": float(inside[pair_cls == g].mean()) if (pair_cls == g).any() else None, "vrel_kms": q3(vr), "scored_events": int(sc.sum()), "used_age_h_scored": q3(used_age_h[sc]), "used_age_h_judged": q3(used_age_h[jd]),
                    "newer_gap_min_h": q3(newer_min_h[sc]), "newer_gap_max_h": q3(newer_max_h[sc])}
     report["epoch_diag"] = diag
     report["min_newer_h"] = min_newer_h
     report["vrel_min"] = vrel_min; report["vrel_max"] = vrel_max
+    report["gate"] = gate; report["gate_limits_d"] = {"asset": gate_asset_d, "debris": gate_debris_d}
     report["median_epoch_gap_h"] = float(np.nanmedian(real_gap_h)) if np.isfinite(real_gap_h).any() else None
 
     for i in range(len(LEAD_EDGES_H) - 1):
@@ -403,7 +415,11 @@ def fmt(report):
         L.append(f"SCORED ONLY WITH ELEMENT SETS AT LEAST {report['min_newer_h']:g} h NEWER than the ones each prediction used")
     L.append("element-set diagnostics, p10/median/p90 in hours (age of the sets the prediction used at the pass | how much newer the scoring sets are, the less-updated object | the more-updated object):")
     for g, v in report.get("epoch_diag", {}).items():
-        L.append(f"  {g}: relative speed at the pass {_q(v.get('vrel_kms'))} km/s | {v['scored_events']} scored | age scored {_q(v['used_age_h_scored'])} | age all judged {_q(v['used_age_h_judged'])} | newer min {_q(v['newer_gap_min_h'])} | newer max {_q(v['newer_gap_max_h'])}")
+        sh = v.get("inside_gate_share")
+        L.append(f"  {g}: {'n/a' if sh is None else format(100 * sh, '.1f') + '%'} of predictions inside the age gate | relative speed at the pass {_q(v.get('vrel_kms'))} km/s | {v['scored_events']} scored | age scored {_q(v['used_age_h_scored'])} | age all judged {_q(v['used_age_h_judged'])} | newer min {_q(v['newer_gap_min_h'])} | newer max {_q(v['newer_gap_max_h'])}")
+    if report.get("gate"):
+        lim = report["gate_limits_d"]
+        L.append(f"THE TABLE BELOW COVERS PASSES {report['gate'].upper()} THE AGE GATE (element sets at the pass: assets up to {lim['asset']:g} d, debris up to {lim['debris']:g} d)")
     if report.get("vrel_min") is not None or report.get("vrel_max") is not None:
         lo = report.get("vrel_min"); hi = report.get("vrel_max")
         L.append(f"THE TABLE BELOW COVERS PASSES WITH RELATIVE SPEED {'from ' + format(lo, 'g') + ' km/s ' if lo is not None else ''}{'below ' + format(hi, 'g') + ' km/s' if hi is not None else ''}".rstrip())
@@ -438,12 +454,15 @@ def main():
     ap.add_argument("pred_dir"); ap.add_argument("elsets_dir", nargs="?")
     ap.add_argument("--json"); ap.add_argument("--tol-s", type=float, default=900)
     ap.add_argument("--only", choices=PAIR_CLASSES, help="restrict the table to one kind of pair")
+    ap.add_argument("--gate", choices=["inside", "outside"], help="table covers only passes inside (or outside) the risk code's element-set age gate")
+    ap.add_argument("--gate-asset-d", type=float, default=1.0); ap.add_argument("--gate-debris-d", type=float, default=4.5)
     ap.add_argument("--vrel-min", type=float, help="table covers only passes with relative speed at least this (km/s)")
     ap.add_argument("--vrel-max", type=float, help="table covers only passes with relative speed below this (km/s)")
     ap.add_argument("--min-newer-h", type=float, default=0.0, help="score only with element sets at least this many hours newer than the ones the prediction used")
     ap.add_argument("--ref-max-lead-h", type=float, default=4.0); ap.add_argument("--window-h", type=float, default=12.0)
     a = ap.parse_args()
-    rep = evaluate(a.pred_dir, a.elsets_dir, a.tol_s, a.ref_max_lead_h, a.window_h, only=a.only, min_newer_h=a.min_newer_h, vrel_min=a.vrel_min, vrel_max=a.vrel_max)
+    rep = evaluate(a.pred_dir, a.elsets_dir, a.tol_s, a.ref_max_lead_h, a.window_h, only=a.only, min_newer_h=a.min_newer_h, vrel_min=a.vrel_min, vrel_max=a.vrel_max,
+                   gate=a.gate, gate_asset_d=a.gate_asset_d, gate_debris_d=a.gate_debris_d)
     if rep is None:
         print("no predictions found", file=sys.stderr)
         return 1

@@ -321,6 +321,31 @@ def test_vrel_filter_partitions_the_table():
     print("ok the relative-speed filter splits the table without losing or double counting a pass")
 
 
+def test_age_gate_partitions_the_table():
+    d = survival_scenario()               # element sets are 2 h old at the first run: about 11.5 h old at the pass
+    quiet = lambda *_: None
+    full = EV.evaluate(d, None, log=quiet)
+    ins = EV.evaluate(d, None, log=quiet, gate="inside")
+    out = EV.evaluate(d, None, log=quiet, gate="outside")
+    for i, e in enumerate(full["bins"]):
+        for key in ("judged", "survival_n", "scored_n"):
+            assert e[key] == ins["bins"][i][key] and out["bins"][i][key] == 0, (e["lead"], key)
+    tight = EV.evaluate(d, None, log=quiet, gate="inside", gate_asset_d=0.4)       # 0.4 d = 9.6 h: now everything is outside
+    wide_out = EV.evaluate(d, None, log=quiet, gate="outside", gate_asset_d=0.4)
+    for i, e in enumerate(full["bins"]):
+        for key in ("judged", "survival_n", "scored_n"):
+            assert tight["bins"][i][key] == 0 and wide_out["bins"][i][key] == e[key], (e["lead"], key)
+    assert all(v["inside_gate_share"] == 1.0 for v in full["epoch_diag"].values() if v["inside_gate_share"] is not None)
+    assert all(v["inside_gate_share"] == 0.0 for v in tight["epoch_diag"].values() if v["inside_gate_share"] is not None)
+    assert "INSIDE THE AGE GATE" in EV.fmt(ins) and "OUTSIDE THE AGE GATE" in EV.fmt(out) and "AGE GATE (" not in EV.fmt(full)
+    try:
+        EV.evaluate(d, None, log=quiet, gate="sideways"); assert False
+    except ValueError:
+        pass
+    shutil.rmtree(d)
+    print("ok the age-gate filter splits the table into inside and outside without losing a pass")
+
+
 if __name__ == "__main__":
     test_clusters_and_bins()
     test_survival()
@@ -334,4 +359,5 @@ if __name__ == "__main__":
     test_crowded_lists_are_not_counted_as_failures()
     test_pair_class_split_partitions_the_table()
     test_vrel_filter_partitions_the_table()
+    test_age_gate_partitions_the_table()
     print("ALL OK")
