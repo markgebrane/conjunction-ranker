@@ -275,6 +275,33 @@ def test_pair_class_split_partitions_the_table():
     print("ok splitting by pair class: the three tables add up to the whole one")
 
 
+def test_epoch_diagnostic_and_min_newer(d, doc):
+    rng = np.random.default_rng(11)
+    new = copy.deepcopy(doc)
+    for o in new["objects"]:
+        dt = 60.0
+        o["EPOCH"] = (T0 - timedelta(hours=2) + timedelta(seconds=dt)).strftime("%Y-%m-%dT%H:%M:%S.000000")
+        o["MEAN_ANOMALY"] = (o["MEAN_ANOMALY"] + o["MEAN_MOTION"] * 360.0 * dt / 86400.0 + rng.normal(0, 0.02)) % 360.0
+    new["generated_utc"] = T0.strftime("%Y-%m-%dT%H:%M:%SZ")
+    ed = tmpdir()
+    AE.append(new, os.path.join(ed, "seen"), ed, max_age_h=None)
+    quiet = lambda *_: None
+    r0 = EV.evaluate(d, ed, ref_max_lead_h=1.5, log=quiet)
+    r_same = EV.evaluate(d, ed, ref_max_lead_h=1.5, log=quiet, min_newer_h=0.0)
+    assert r0["coverage"] == r_same["coverage"] and r0["coverage"]["scored"] >= 30, r0["coverage"]
+    dg = r0["epoch_diag"]
+    assert sum(v["scored_events"] for v in dg.values()) == r0["coverage"]["scored"], dg
+    for v in dg.values():
+        if v["scored_events"]:
+            assert 0.01 < v["newer_gap_min_h"]["median"] < 0.03 and 0.01 < v["newer_gap_max_h"]["median"] < 0.03, v   # 60 s newer
+            assert v["used_age_h_scored"]["median"] > 0, v
+    r1 = EV.evaluate(d, ed, ref_max_lead_h=1.5, log=quiet, min_newer_h=0.5)      # nothing is 30 min newer: nothing scored
+    assert r1["coverage"]["scored"] == 0 and r1["coverage"]["no_newer_elset"] == r1["coverage"]["events_judged"], r1["coverage"]
+    assert "AT LEAST 0.5 h NEWER" in EV.fmt(r1) and "element-set diagnostics" in EV.fmt(r0) and "AT LEAST" not in EV.fmt(r0)
+    shutil.rmtree(ed)
+    print("ok element-set diagnostics are reported, and --min-newer-h drops scorings from sets that are barely newer")
+
+
 if __name__ == "__main__":
     test_clusters_and_bins()
     test_survival()
@@ -283,6 +310,7 @@ if __name__ == "__main__":
     d, doc = test_same_elements_are_stable()
     test_realised_miss_matches_independent_computation(d, doc)
     test_no_newer_elset_means_no_score(d, doc)
+    test_epoch_diagnostic_and_min_newer(d, doc)
     shutil.rmtree(d)
     test_crowded_lists_are_not_counted_as_failures()
     test_pair_class_split_partitions_the_table()

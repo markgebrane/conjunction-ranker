@@ -198,7 +198,7 @@ def stats(x):
     return {"median": float(np.median(x)), "p90": float(np.percentile(x, 90))}
 
 
-def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=12.0, thresholds=(5.0, 10.0), log=print, only=None):
+def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=12.0, thresholds=(5.0, 10.0), log=print, only=None, min_newer_h=0.0):
     if only is not None and only not in PAIR_CLASSES:
         raise ValueError(f"only must be one of {PAIR_CLASSES}")
     P, meta = load_predictions(pred_dir)
@@ -286,6 +286,8 @@ def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=
     bins = lead_bin(lead_h)
     # ---- 2. realised miss ----
     real_miss = np.full(n_ev, np.nan); real_tca = np.full(n_ev, np.nan); real_gap_h = np.full(n_ev, np.nan)
+    used_age_h = np.full(n_ev, np.nan)       # how old the element sets behind the prediction were at the pass
+    newer_min_h = np.full(n_ev, np.nan); newer_max_h = np.full(n_ev, np.nan)   # how much newer the scoring sets are
     cov = {"events_judged": int(had_final_run.sum()), "no_newer_elset": 0, "scored": 0, "no_epoch": 0, "sgp4_failed": 0}
     if elsets_dir and os.path.isdir(elsets_dir):
         rep_row = np.where(ref_row >= 0, ref_row, last_row)
@@ -310,8 +312,9 @@ def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=
             if P["ea"][r] <= 0 or P["eb"][r] <= 0:
                 cov["no_epoch"] += 1
                 continue
-            ia = pick_elset(elsets, a, tca, float(P["ea"][r]), window_h * 3600.0)
-            ib = pick_elset(elsets, b, tca, float(P["eb"][r]), window_h * 3600.0)
+            used_age_h[e_id] = (tca - min(float(P["ea"][r]), float(P["eb"][r]))) / 3600.0
+            ia = pick_elset(elsets, a, tca, float(P["ea"][r]) + min_newer_h * 3600.0, window_h * 3600.0)
+            ib = pick_elset(elsets, b, tca, float(P["eb"][r]) + min_newer_h * 3600.0, window_h * 3600.0)
             if ia is None or ib is None:
                 cov["no_newer_elset"] += 1
                 continue
@@ -323,6 +326,8 @@ def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=
             real_tca[e_id] = tca + res[0]
             real_miss[e_id] = res[1]
             real_gap_h[e_id] = max(abs(elsets[a][0][ia] - tca), abs(elsets[b][0][ib] - tca)) / 3600.0
+            ga, gb = (elsets[a][0][ia] - float(P["ea"][r])) / 3600.0, (elsets[b][0][ib] - float(P["eb"][r])) / 3600.0
+            newer_min_h[e_id], newer_max_h[e_id] = min(ga, gb), max(ga, gb)
             cov["scored"] += 1
     report["coverage"] = cov
     cov_by_group = {}
@@ -336,6 +341,17 @@ def evaluate(pred_dir, elsets_dir=None, tol_s=900, ref_max_lead_h=4.0, window_h=
         cov_by_pair[g] = {"events_judged": int(sel.sum()), "scored": int((sel & np.isfinite(real_miss)).sum())}
     report["coverage_by_pair_class"] = cov_by_pair
     report["only"] = only
+    def q3(x):
+        x = np.asarray(x, dtype=np.float64); x = x[np.isfinite(x)]
+        return None if not len(x) else {"p10": float(np.percentile(x, 10)), "median": float(np.median(x)), "p90": float(np.percentile(x, 90))}
+    diag = {}
+    for g in PAIR_CLASSES:
+        sc = (ev_pair == g) & np.isfinite(real_miss)
+        jd = (ev_pair == g) & had_final_run
+        diag[g] = {"scored_events": int(sc.sum()), "used_age_h_scored": q3(used_age_h[sc]), "used_age_h_judged": q3(used_age_h[jd]),
+                   "newer_gap_min_h": q3(newer_min_h[sc]), "newer_gap_max_h": q3(newer_max_h[sc])}
+    report["epoch_diag"] = diag
+    report["min_newer_h"] = min_newer_h
     report["median_epoch_gap_h"] = float(np.nanmedian(real_gap_h)) if np.isfinite(real_gap_h).any() else None
 
     for i in range(len(LEAD_EDGES_H) - 1):
@@ -375,6 +391,13 @@ def fmt(report):
         L.append(f"  {g}: {v['scored']} of {v['events_judged']} events scored")
     for g, v in report.get("coverage_by_pair_class", {}).items():
         L.append(f"  pair class {g}: {v['scored']} of {v['events_judged']} events scored")
+    def _q(v):
+        return "n/a" if not v else f"{v['p10']:.1f}/{v['median']:.1f}/{v['p90']:.1f}"
+    if report.get("min_newer_h"):
+        L.append(f"SCORED ONLY WITH ELEMENT SETS AT LEAST {report['min_newer_h']:g} h NEWER than the ones each prediction used")
+    L.append("element-set diagnostics, p10/median/p90 in hours (age of the sets the prediction used at the pass | how much newer the scoring sets are, the less-updated object | the more-updated object):")
+    for g, v in report.get("epoch_diag", {}).items():
+        L.append(f"  {g}: {v['scored_events']} scored | age scored {_q(v['used_age_h_scored'])} | age all judged {_q(v['used_age_h_judged'])} | newer min {_q(v['newer_gap_min_h'])} | newer max {_q(v['newer_gap_max_h'])}")
     if report.get("only"):
         L.append(f"THE TABLE BELOW IS RESTRICTED TO: {report['only']} (the counts above are for all pairs)")
     if report.get("median_epoch_gap_h") is not None:
@@ -406,9 +429,10 @@ def main():
     ap.add_argument("pred_dir"); ap.add_argument("elsets_dir", nargs="?")
     ap.add_argument("--json"); ap.add_argument("--tol-s", type=float, default=900)
     ap.add_argument("--only", choices=PAIR_CLASSES, help="restrict the table to one kind of pair")
+    ap.add_argument("--min-newer-h", type=float, default=0.0, help="score only with element sets at least this many hours newer than the ones the prediction used")
     ap.add_argument("--ref-max-lead-h", type=float, default=4.0); ap.add_argument("--window-h", type=float, default=12.0)
     a = ap.parse_args()
-    rep = evaluate(a.pred_dir, a.elsets_dir, a.tol_s, a.ref_max_lead_h, a.window_h, only=a.only)
+    rep = evaluate(a.pred_dir, a.elsets_dir, a.tol_s, a.ref_max_lead_h, a.window_h, only=a.only, min_newer_h=a.min_newer_h)
     if rep is None:
         print("no predictions found", file=sys.stderr)
         return 1
